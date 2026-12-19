@@ -14,7 +14,7 @@
 		<!-- B站式主题皮肤顶栏：从状态栏一直包到频道栏 -->
 		<view class="bili-skin-header" :class="'skin-' + themeTexture"
 			:style="{ paddingTop: headerPaddingTop }">
-			<image v-if="skinReady" class="skin-bg-img" :src="skinBannerSrc" mode="aspectFill" @error="onSkinImgError"></image>
+			<image v-if="skinReady" :key="themeTexture" class="skin-bg-img skin-fade" :src="skinBannerSrc" mode="aspectFill" @error="onSkinImgError"></image>
 			<view class="skin-veil"></view>
 
 			<view class="skin-content">
@@ -33,11 +33,14 @@
 				</view>
 
 				<scroll-view class="channel-scroll" scroll-x enable-flex :show-scrollbar="false">
-					<view class="channel-chip" v-for="item in channels" :key="item.key" :class="{ active: tab === item.key }"
-						@click="switchTab(item.key)">
-						<text class="channel-emoji">{{ item.emoji }}</text>
-						<text class="channel-name">{{ item.name }}</text>
-						<view class="channel-underline" v-if="tab === item.key"></view>
+					<view class="channel-track">
+						<view class="channel-chip" v-for="item in channels" :key="item.key" :class="{ active: tab === item.key }"
+							@click="switchTab(item.key)">
+							<text class="channel-emoji">{{ item.emoji }}</text>
+							<text class="channel-name">{{ item.name }}</text>
+						</view>
+						<view class="channel-ink" :class="{ 'is-ready': channelInkReady }"
+							:style="{ transform: 'translate3d(' + channelInkX + 'px, 0, 0)' }"></view>
 					</view>
 				</scroll-view>
 			</view>
@@ -46,7 +49,7 @@
 		<!-- 首屏精选（仅综合推荐） -->
 		<block v-if="tab === 'all'">
 			<!-- WP19 顶部轻量海况、潮汐与场景定位胶囊 -->
-			<view class="geo-capsule" :class="'geo-level-' + geoSuitLevel" @click="goScene">
+			<view class="geo-capsule ocean-rise" :class="'geo-level-' + geoSuitLevel" @click="goScene">
 				<view class="geo-cap-left">
 					<view class="geo-cap-top">
 						<text class="geo-cap-pin">📍</text>
@@ -60,7 +63,7 @@
 				</view>
 			</view>
 
-			<swiper v-if="bannerList.length" class="hero-banner" indicator-dots autoplay circular :interval="4600"
+			<swiper v-if="bannerList.length" class="hero-banner ocean-rise" style="animation-delay: 60ms" indicator-dots autoplay circular :interval="4600"
 				indicator-color="rgba(255,255,255,0.4)" indicator-active-color="#FFFFFF">
 				<swiper-item v-for="item in bannerList" :key="item.id" @click="onBannerClick(item)">
 					<view class="banner-card">
@@ -82,7 +85,8 @@
 					<text class="section-more" @click="goScene">切换定位 / 查潮汐 ›</text>
 				</view>
 				<scroll-view class="geo-rec-scroll" scroll-x enable-flex :show-scrollbar="false">
-					<view class="geo-rec-card" v-for="sp in geoRecommendedSpecies" :key="'gr-' + sp.id" @click="goDetail(sp)">
+					<view class="geo-rec-card ocean-rise" v-for="(sp, gi) in geoRecommendedSpecies" :key="'gr-' + sp.id"
+						:style="{ animationDelay: (120 + gi * 35) + 'ms' }" @click="goDetail(sp)">
 						<view class="geo-rec-cover">
 							<image lazy-load class="geo-rec-img" :src="sp.thumb || sp.image" mode="aspectFill" @error="onGeoSpeciesErr(sp)"></image>
 							<view class="geo-rec-badge" v-if="sp.iucn">
@@ -102,7 +106,8 @@
 				<text class="section-more" @click="goBiomeTab">全部 ›</text>
 			</view>
 			<scroll-view class="biome-scroll" scroll-x enable-flex :show-scrollbar="false">
-				<view class="biome-entry" v-for="item in biomes" :key="item.key" @click="goBiome(item)">
+				<view class="biome-entry ocean-rise" v-for="(item, bi) in biomes" :key="item.key"
+					:style="{ animationDelay: (120 + bi * 35) + 'ms' }" @click="goBiome(item)">
 					<image lazy-load class="biome-entry-img" :src="item.coverImage" mode="aspectFill" @error="onBiomeImgError(item)"></image>
 					<view class="biome-entry-shade"></view>
 					<view class="biome-entry-info">
@@ -113,7 +118,7 @@
 				</view>
 			</scroll-view>
 
-			<view class="daily-card" v-if="daily" @click="goDetail(daily)">
+			<view class="daily-card ocean-rise" style="animation-delay: 180ms" v-if="daily" @click="goDetail(daily)">
 				<image lazy-load class="daily-img" :src="daily.thumb || daily.image" mode="aspectFill" @error="onDailyImgError"></image>
 				<view class="daily-shade"></view>
 				<view class="daily-badge">
@@ -161,8 +166,9 @@
 		<block v-else>
 			<view class="waterfall">
 				<view class="column" v-for="(column, ci) in columns" :key="'col' + ci">
-					<view class="feed-card" :class="'card-' + item.cardType" v-for="(item, idx) in column"
-						:key="item.cardType + '-' + item.id + '-' + ci + '-' + idx" @click="onCardClick(item)">
+					<view class="feed-card ocean-rise" :class="'card-' + item.cardType" v-for="(item, idx) in column"
+						:key="item.cardType + '-' + item.id + '-' + ci + '-' + idx + '-' + feedGeneration"
+						:style="{ animationDelay: cardRevealDelay(item) + 'ms' }" @click="onCardClick(item)">
 						<block v-if="item.cardType === 'video'">
 							<view class="video-cover">
 								<image lazy-load class="cover-img" :src="item.cover" mode="aspectFill" @error="onCardCoverError(item)"></image>
@@ -298,6 +304,7 @@
 	import { useSettingsStore, THEME_TEXTURES } from '@/stores/settings.js'
 	import { useLocationStore } from '@/stores/location.js'
 	import { stop } from '@/utils/tts.js'
+	import { playFeedback } from '@/utils/sound.js'
 
 	/**
 	 * 主题插画已由 WP13a 生成落盘（static/theme/header-*.jpg），启用沉浸式插画顶栏。
@@ -367,6 +374,9 @@
 				errorMsg: '',
 				loadMoreError: '',
 				activeVideo: null,
+				feedGeneration: 0,
+				channelInkX: 0,
+				channelInkReady: false,
 				// 自动播放默认静音：移动端浏览器会拦截"有声自动播放"
 				modalMuted: true
 			}
@@ -440,6 +450,12 @@
 		created() {
 			// 请求序号只是内部并发控制，不参与渲染，放在 data 里会让每次自增都触发一次视图层同步
 			this._reqSeq = 0
+			this._channelInkShown = false
+			this._channelInkTimer = null
+		},
+		onReady() {
+			// 频道下划线依赖真实布局宽度；字体加载完成后补测一次
+			this.scheduleChannelInkMeasure()
 		},
 		onLoad() {
 			const detected = detectStatusBarHeight()
@@ -451,6 +467,7 @@
 		onShow() {
 			this.settingsStore.applyToDom()
 			this.locationStore.ensureContext()
+			this.scheduleChannelInkMeasure()
 		},
 		onHide() {
 			stop()
@@ -458,6 +475,10 @@
 		},
 		onUnload() {
 			this._reqSeq++
+			if (this._channelInkTimer) {
+				clearTimeout(this._channelInkTimer)
+				this._channelInkTimer = null
+			}
 			stop()
 		},
 
@@ -510,6 +531,15 @@
 				})
 				return out
 			},
+			/** WP26：每个批次从 0 重新标记页内序号，供瀑布流逐行错峰 */
+			decorateFeedBatch(list) {
+				return (list || []).map((card, index) => Object.assign({}, card, { batchIdx: index }))
+			},
+			/** WP26：双列瀑布流按行错峰；第 1 行左→右、第 2 行左→右，错峰封顶 4 行 */
+			cardRevealDelay(item) {
+				const idx = Math.max(0, Number(item && item.batchIdx) || 0)
+				return Math.min(Math.floor(idx / 2), 4) * 60 + (idx % 2) * 32
+			},
 			/** 拉第一页（切频道 / 洗牌 / 下拉都会走这里） */
 			async reloadFeed() {
 				const current = ++this._reqSeq
@@ -523,7 +553,8 @@
 					const res = await fetchHomeFeed({ tab: this.tab, page: 1, pageSize: this.pageSize, seed: this.seed })
 					if (current !== this._reqSeq) return
 					const raw = Array.isArray(res.list) ? res.list : []
-					this.feed = this.dedupeFeedCards(raw, [])
+					this.feedGeneration += 1
+					this.feed = this.decorateFeedBatch(this.dedupeFeedCards(raw, []))
 					this.hasMore = res.hasMore !== false
 					this.page = 1
 				} catch (e) {
@@ -551,7 +582,7 @@
 						return
 					}
 					const uniqueMore = this.dedupeFeedCards(list, this.feed)
-					this.feed = this.feed.concat(uniqueMore)
+					this.feed = this.feed.concat(this.decorateFeedBatch(uniqueMore))
 					this.page = nextPage
 					this.hasMore = res.hasMore !== false
 				} catch (e) {
@@ -571,8 +602,56 @@
 				this.loadMoreError = ''
 				this.loadMore()
 			},
+			/** WP26：测量当前频道 chip 在 track 中的真实位置，驱动下划线弹性滑动 */
+			measureChannelInk() {
+				try {
+					const query = uni.createSelectorQuery().in(this)
+					query.select('.channel-track').boundingClientRect()
+					query.selectAll('.channel-chip').boundingClientRect()
+					query.select('.channel-ink').boundingClientRect()
+					query.exec((res) => {
+						const track = res && res[0]
+						const chips = res && res[1]
+						const ink = res && res[2]
+						if (!track || !Array.isArray(chips) || !chips.length) return
+						const index = this.channels.findIndex((item) => item.key === this.tab)
+						const chip = chips[index]
+						if (!chip) return
+						const fallbackHalf = typeof uni.upx2px === 'function' ? uni.upx2px(17) : 8
+						const half = ink && ink.width > 0 ? ink.width / 2 : fallbackHalf
+						this.channelInkX = Math.max(0, chip.left - track.left + chip.width / 2 - half)
+						if (!this._channelInkShown) {
+							this._channelInkShown = true
+							this.$nextTick(() => {
+								this.channelInkReady = true
+							})
+						}
+					})
+				} catch (e) {}
+			},
+			/** 首帧/字体加载/返回页面时补测；避免测量结果仍为 0 时下划线错位 */
+			scheduleChannelInkMeasure() {
+				if (this._channelInkTimer) {
+					clearTimeout(this._channelInkTimer)
+					this._channelInkTimer = null
+				}
+				this.$nextTick(() => {
+					this.measureChannelInk()
+					this._channelInkTimer = setTimeout(() => {
+						this._channelInkTimer = null
+						this.measureChannelInk()
+					}, 320)
+					// 中文字体异步加载完成后文字宽度会变化，补测一次让下划线继续对准
+					try {
+						if (typeof document !== 'undefined' && document.fonts && document.fonts.ready) {
+							document.fonts.ready.then(() => this.measureChannelInk()).catch(() => {})
+						}
+					} catch (e) {}
+				})
+			},
 			async switchTab(key) {
 				if (this.tab === key) return
+				playFeedback('ripple')
 				this.tab = key
 				this.page = 1
 				this.feed = []
@@ -580,6 +659,7 @@
 				this.loadMoreError = ''
 				this.hasMore = true
 				this.loadingMore = false
+				this.scheduleChannelInkMeasure()
 				await this.reloadFeed()
 			},
 			/** 换一批：换 seed 并回到顶部 */
@@ -622,6 +702,7 @@
 				const index = list.findIndex((item) => item.id === current)
 				const next = list[(index + 1) % list.length]
 				this.settingsStore.setThemeTexture(next.id)
+				playFeedback('ripple')
 				uni.showToast({ title: '已切换：' + next.label, icon: 'none' })
 			},
 			/** 插画 404（WP13a 还没合入）时不渲染图片标签，避免控制台持续报错 */
@@ -1035,6 +1116,9 @@
 		position: relative;
 		display: inline-flex;
 		align-items: center;
+		flex-shrink: 0;
+		flex-wrap: nowrap;
+		white-space: nowrap;
 		gap: 6rpx;
 		height: 72rpx;
 		padding: 0 22rpx;
@@ -1050,16 +1134,31 @@
 		font-size: 30rpx;
 	}
 
-	.channel-underline {
+	.channel-track {
+		position: relative;
+		display: inline-flex;
+		align-items: center;
+		flex-shrink: 0;
+	}
+
+	.channel-ink {
 		position: absolute;
-		left: 50%;
+		left: 0;
 		bottom: 10rpx;
-		transform: translateX(-50%);
 		width: 34rpx;
 		height: 6rpx;
 		border-radius: 999rpx;
 		background: linear-gradient(90deg, #FFFFFF 0%, #9BEDF5 100%);
 		box-shadow: 0 0 14rpx rgba(255, 255, 255, 0.7);
+		opacity: 0;
+		pointer-events: none;
+		transform: translate3d(0, 0, 0);
+		will-change: transform;
+	}
+
+	.channel-ink.is-ready {
+		opacity: 1;
+		transition: transform 280ms cubic-bezier(0.34, 1.56, 0.64, 1);
 	}
 
 	.channel-emoji {
@@ -1980,5 +2079,46 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		word-break: break-all;
+	}
+
+	/* WP26：首页卡片按压态，110ms 轻度回弹；颜色变化保留 260ms 主题柔切 */
+	.feed-card,
+	.geo-capsule,
+	.geo-rec-card,
+	.biome-entry,
+	.daily-card {
+		transition: transform 110ms cubic-bezier(0.22, 1, 0.36, 1), background-color 260ms ease, border-color 260ms ease, color 260ms ease, box-shadow 260ms ease;
+	}
+
+	.feed-card:active,
+	.geo-capsule:active,
+	.geo-rec-card:active,
+	.biome-entry:active,
+	.daily-card:active {
+		transform: scale(0.975);
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+
+		.feed-card:active,
+		.geo-capsule:active,
+		.geo-rec-card:active,
+		.biome-entry:active,
+		.daily-card:active {
+			transform: none;
+		}
+
+		.channel-ink,
+		.channel-ink.is-ready {
+			transition: none;
+		}
+
+		.feed-card,
+		.geo-capsule,
+		.geo-rec-card,
+		.biome-entry,
+		.daily-card {
+			transition: background-color 260ms ease, border-color 260ms ease, color 260ms ease, box-shadow 260ms ease;
+		}
 	}
 </style>

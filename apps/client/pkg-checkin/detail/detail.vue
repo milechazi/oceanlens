@@ -63,6 +63,7 @@
 					<view class="action-btn" :class="{ 'is-active': detail.isFavorite, 'is-busy': favLoading }" @click="toggleFavorite">
 						<image
 							class="action-icon"
+							:class="{ 'fav-pop': favoritePulse }"
 							:src="detail.isFavorite ? '/static/icons/heart-fill.svg' : '/static/icons/heart.svg'"
 							mode="aspectFit"
 						></image>
@@ -113,7 +114,8 @@
 					</view>
 
 					<!-- 打卡实时回执 -->
-					<view class="receipt-box" v-if="checkinResult" :class="checkinResult.status">
+					<view class="receipt-box" v-if="checkinResult"
+						:class="[checkinResult.status, { 'error-shake': checkinResult.status !== 'is-success' }]">
 						<view class="receipt-head">
 							<text class="receipt-title">{{ checkinResult.title }}</text>
 							<text class="receipt-tag" v-if="checkinResult.distanceText">{{ checkinResult.distanceText }}</text>
@@ -224,6 +226,7 @@
 	import { ROUTES } from '@/config/routes.js'
 	import { go, back } from '@/utils/router.js'
 	import { stop as stopTts } from '@/utils/tts.js'
+	import { playFeedback } from '@/utils/sound.js'
 	import { toast } from '@/utils/toast.js'
 	import { logWarn } from '@/utils/logger.js'
 	import { useSettingsStore } from '@/stores/settings.js'
@@ -252,6 +255,7 @@
 				errorText: '',
 				notFound: false,
 				favLoading: false,
+				favoritePulse: false,
 				checkinNote: '',
 				checkinLoading: false,
 				checkinResult: null,
@@ -282,6 +286,10 @@
 		},
 		onUnload() {
 			stopTts()
+			if (this._favoritePulseTimer) {
+				clearTimeout(this._favoritePulseTimer)
+				this._favoritePulseTimer = null
+			}
 		},
 		methods: {
 			formatCoord(val) {
@@ -343,6 +351,21 @@
 					}
 				}
 			},
+			/** 收藏成功：图标弹性 Pop + 水滴轻音 + 轻震 */
+			pulseFavoriteIcon() {
+				if (this._favoritePulseTimer) {
+					clearTimeout(this._favoritePulseTimer)
+					this._favoritePulseTimer = null
+				}
+				this.favoritePulse = false
+				this.$nextTick(() => {
+					this.favoritePulse = true
+					this._favoritePulseTimer = setTimeout(() => {
+						this.favoritePulse = false
+						this._favoritePulseTimer = null
+					}, 440)
+				})
+			},
 			async toggleFavorite() {
 				if (!this.detail || this.favLoading) return
 				const targetFavorited = !this.detail.isFavorite
@@ -353,6 +376,10 @@
 						: await unfavoriteSpot(this.detail.id)
 					const nextState = res && res.favorited !== undefined ? Boolean(res.favorited) : targetFavorited
 					this.detail.isFavorite = nextState
+					if (nextState) {
+						this.pulseFavoriteIcon()
+						playFeedback('drop', { haptic: true })
+					}
 					toast(nextState ? '已收藏该观察点' : '已取消收藏')
 				} catch (err) {
 					if (isForbiddenError(err)) {
@@ -398,6 +425,7 @@
 						distanceText: '可切换模拟坐标体验',
 						message: HTTPS_FALLBACK_TIP
 					}
+					playFeedback('error', { haptic: true })
 					toast('定位不可用，请使用下方模拟坐标演示', 'none', 2400)
 				} finally {
 					this.checkinLoading = false
@@ -430,8 +458,10 @@
 						distanceText: `距观察点 ${res.distance_m} 米 / 半径 ${res.radius_m} 米`,
 						message: `服务端 Haversine 实算距离为 ${res.distance_m} 米（围栏限制 ${res.radius_m} 米），已写入打卡足迹。`
 					}
+					playFeedback('drop', { haptic: true })
 					toast(`打卡成功（距观察点 ${res.distance_m} 米）`, 'success')
 				} catch (err) {
+					playFeedback('error', { haptic: true })
 					if (isForbiddenError(err)) {
 						this.checkinResult = {
 							status: 'is-error',

@@ -457,6 +457,7 @@
 	import { KEYS, read, write } from '@/utils/storage.js'
 	import { encodeSecret, decodeSecret } from '@/utils/secure-store.js'
 	import { stop as stopTts } from '@/utils/tts.js'
+	import { playFeedback } from '@/utils/sound.js'
 	import { useUserStore } from '@/stores/user.js'
 	import { useSettingsStore } from '@/stores/settings.js'
 	import { useLocationStore } from '@/stores/location.js'
@@ -1428,6 +1429,7 @@
 						this._throttleTimer = null
 					}
 					this.flushDelta()
+					let hadTools = false
 					const item = this.messageList.find((m) => m.id === this._currentWsTargetMsgId)
 					if (item) {
 						if (frame.reply && !item.content) {
@@ -1447,6 +1449,7 @@
 						if (Array.isArray(frame.toolTrace) && frame.toolTrace.length && (!item.toolCalls || !item.toolCalls.length)) {
 							item.toolCalls = frame.toolTrace.map((t) => Object.assign({ status: t.ok ? 'done' : 'warn' }, t))
 						}
+						hadTools = Array.isArray(item.toolCalls) && item.toolCalls.length > 0
 						item.typing = false
 						this.scrollToBottom('msg-' + item.id)
 					}
@@ -1455,6 +1458,7 @@
 					this.typingId = 0
 					this.requesting = false
 					this.typing = false
+					if (hadTools) playFeedback('sonar', { haptic: true })
 					return
 				}
 
@@ -1675,6 +1679,9 @@
 						actions: (data && Array.isArray(data.actions)) ? data.actions : [],
 						toolTrace: (data && Array.isArray(data.toolTrace)) ? data.toolTrace : []
 					})
+					if (data && Array.isArray(data.toolTrace) && data.toolTrace.length) {
+						playFeedback('sonar', { haptic: true })
+					}
 				} catch (error) {
 					this.requesting = false
 					this.typing = false
@@ -1695,6 +1702,7 @@
 			pushError(error, text) {
 				const code = Number(error && error.code)
 				const reason = (error && error.message) || '请求失败'
+				playFeedback('error', { haptic: true })
 				this.pushMessage('ai', '⚠️ ' + reason, {
 					error: true,
 					retryText: text,
