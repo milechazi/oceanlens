@@ -243,7 +243,11 @@ async function submitPassword() {
       </header>
 
       <main class="admin-content">
-        <router-view :key="viewKey" />
+        <router-view v-slot="{ Component }">
+          <transition name="page-fade" mode="out-in">
+            <component :is="Component" :key="`${route.fullPath}-${viewKey}`" />
+          </transition>
+        </router-view>
       </main>
     </div>
 

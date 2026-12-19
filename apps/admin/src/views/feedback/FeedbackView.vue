@@ -133,27 +133,27 @@ onMounted(() => {
     <div class="table-card">
       <el-table :data="list" v-loading="loading" stripe empty-text="当前筛选条件下暂无意见反馈">
         <el-table-column prop="id" label="ID" width="66" align="center" />
-        <el-table-column label="类型" width="110" align="center">
+            <el-table-column label="类型" width="100" align="center">
           <template #default="{ row }">
             <el-tag :type="(TYPE_MAP[row.type] || TYPE_MAP.other).type" size="small" effect="light">
               {{ (TYPE_MAP[row.type] || TYPE_MAP.other).label }}
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="状态" width="96" align="center">
+            <el-table-column label="状态" width="90" align="center">
           <template #default="{ row }">
             <el-tag :type="(STATUS_MAP[row.status] || STATUS_MAP.pending).type" size="small">
               {{ (STATUS_MAP[row.status] || STATUS_MAP.pending).label }}
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="提交人 / 联系方式" width="164">
+            <el-table-column label="提交人 / 联系方式" width="150">
           <template #default="{ row }">
             <div>{{ row.nickname || row.username || '游客' }}</div>
             <div class="sub-line">{{ row.contact || '未留联系方式' }}</div>
           </template>
         </el-table-column>
-        <el-table-column label="反馈内容与回复" min-width="320">
+            <el-table-column label="反馈内容与回复" min-width="290">
           <template #default="{ row }">
             <div class="fb-content">{{ row.content }}</div>
             <div v-if="row.adminReply" class="fb-reply">
@@ -161,10 +161,10 @@ onMounted(() => {
             </div>
           </template>
         </el-table-column>
-        <el-table-column label="提交时间" width="144">
+            <el-table-column label="提交时间" width="130">
           <template #default="{ row }">{{ formatTime(row.createdAt) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="186" fixed="right">
+            <el-table-column label="操作" width="170" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" :icon="ChatLineSquare" @click="openReplyDialog(row)">
               回复 / 状态

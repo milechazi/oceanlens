@@ -1,5 +1,5 @@
 <script setup>
-import { onMounted, reactive, shallowRef, useTemplateRef } from 'vue'
+import { computed, onMounted, reactive, shallowRef, useTemplateRef } from 'vue'
 import { ElMessage } from '@/utils/element-plus'
 import { CopyDocument, Download, Refresh, Search, View, WarningFilled } from '@element-plus/icons-vue'
 import {
@@ -102,6 +102,73 @@ function toggleErrorQuick() {
 function isRecentDays(days) {
   if (!chatQuery.startDate || !chatQuery.endDate) return false
   return chatQuery.startDate === todayText(-(days - 1)) && chatQuery.endDate === todayText(0)
+}
+
+/* 高频差评原因 / 异常模型快捷摘要（保留当前页统计；有值条目用关键词搜索，空值分组仅展示） */
+const chatSummary = computed(() => {
+  const rows = Array.isArray(chatList.value) ? chatList.value : []
+  const badReasonMap = new Map()
+  const errorModelMap = new Map()
+  let badCount = 0
+  let errorCount = 0
+  const addGroup = (map, rawValue, emptyLabel) => {
+    const value = String(rawValue || '').trim()
+    const isEmpty = value === ''
+    const mapKey = isEmpty ? `__empty__:${emptyLabel}` : `value:${value}`
+    const existing = map.get(mapKey)
+    if (existing) {
+      existing.count += 1
+      return
+    }
+    map.set(mapKey, {
+      label: isEmpty ? emptyLabel : value,
+      value,
+      isEmpty,
+      count: 1
+    })
+  }
+  for (const row of rows) {
+    if (!row) continue
+    if (row.isBad) {
+      badCount += 1
+      addGroup(badReasonMap, row.badReason, '未填写原因')
+    }
+    if (String(row.errorMsg || '').trim()) {
+      errorCount += 1
+      addGroup(errorModelMap, row.model, '未知模型')
+    }
+  }
+  const toTop = (map, total) =>
+    Array.from(map.values())
+      .map((item) => ({
+        ...item,
+        percent: total ? Math.round((item.count / total) * 100) : 0
+      }))
+      .sort((a, b) => b.count - a.count || Number(a.isEmpty) - Number(b.isEmpty) || a.label.localeCompare(b.label))
+      .slice(0, 5)
+  return {
+    total: rows.length,
+    badCount,
+    errorCount,
+    badReasons: toTop(badReasonMap, badCount),
+    errorModels: toTop(errorModelMap, errorCount)
+  }
+})
+
+function filterByBadReason(item) {
+  if (!item || item.isEmpty) return
+  chatQuery.isBad = 1
+  chatQuery.hasError = false
+  chatQuery.keyword = item.value
+  searchChatLogs()
+}
+
+function filterByErrorModel(item) {
+  if (!item || item.isEmpty) return
+  chatQuery.hasError = true
+  chatQuery.isBad = ''
+  chatQuery.keyword = item.value
+  searchChatLogs()
 }
 
 /* 详情抽屉 */
@@ -290,7 +357,7 @@ async function handleExportAiLogs() {
       endDate
     })
     const filename = downloadResponse(response, 'AI模型调用遥测日志.csv')
-    ElMessage.success(`已导出安全 CSV：${filename}`)
+    ElMessage.success(`已导出含工具调用明细的安全 CSV：${filename}`)
   } catch (err) {
     ElMessage.error(err?.message || '导出 AI 遥测日志 CSV 失败')
   } finally {
@@ -366,7 +433,7 @@ onMounted(() => {
           :loading="aiExporting"
           @click="handleExportAiLogs"
         >
-          导出遥测 CSV
+          导出遥测 CSV（含工具明细）
         </el-button>
         <el-button
           v-if="activeTab === 'agent-monitor'"
@@ -383,6 +450,81 @@ onMounted(() => {
     <el-tabs v-model="activeTab" @tab-change="handleTabChange">
       <!-- Tab 1: AI 完整问答质检 -->
       <el-tab-pane label="AI 问答质检（ai_chat_logs）" name="chat-logs">
+        <div class="summary-grid">
+          <section class="card summary-card">
+            <div class="summary-card__head">
+              <h3>高频差评原因</h3>
+              <span>当前页 {{ chatSummary.total }} 条 · 差评 {{ chatSummary.badCount }} 条</span>
+            </div>
+            <div v-if="chatSummary.badReasons.length === 0" class="summary-empty">当前页暂无差评原因样本</div>
+            <div v-else class="summary-list">
+              <template
+                v-for="item in chatSummary.badReasons"
+                :key="`reason-${item.isEmpty ? 'empty' : 'value'}-${item.label}`"
+              >
+                <button
+                  v-if="!item.isEmpty"
+                  type="button"
+                  class="summary-row"
+                  :title="`用此关键词搜索：${item.label}`"
+                  :aria-label="`用此关键词搜索 ${item.label}`"
+                  @click="filterByBadReason(item)"
+                >
+                  <span class="summary-label">{{ item.label }}</span>
+                  <span class="summary-bar">
+                    <el-progress :percentage="item.percent" :stroke-width="6" :show-text="false" color="#dc2626" />
+                  </span>
+                  <span class="summary-count">{{ item.count }} 条 · {{ item.percent }}%</span>
+                </button>
+                <div v-else class="summary-row summary-row--static" aria-disabled="true">
+                  <span class="summary-label">{{ item.label }}</span>
+                  <span class="summary-bar">
+                    <el-progress :percentage="item.percent" :stroke-width="6" :show-text="false" color="#dc2626" />
+                  </span>
+                  <span class="summary-count">{{ item.count }} 条 · {{ item.percent }}%</span>
+                </div>
+              </template>
+            </div>
+            <p class="summary-note">点击有值条目将用此关键词搜索并保留“有差评”条件；空值分组仅统计</p>
+          </section>
+          <section class="card summary-card">
+            <div class="summary-card__head">
+              <h3>异常模型快捷摘要</h3>
+              <span>当前页有报错 {{ chatSummary.errorCount }} 条</span>
+            </div>
+            <div v-if="chatSummary.errorModels.length === 0" class="summary-empty">当前页暂无异常模型样本</div>
+            <div v-else class="summary-list">
+              <template
+                v-for="item in chatSummary.errorModels"
+                :key="`model-${item.isEmpty ? 'empty' : 'value'}-${item.label}`"
+              >
+                <button
+                  v-if="!item.isEmpty"
+                  type="button"
+                  class="summary-row"
+                  :title="`用此关键词搜索：${item.label}`"
+                  :aria-label="`用此关键词搜索 ${item.label}`"
+                  @click="filterByErrorModel(item)"
+                >
+                  <span class="summary-label">{{ item.label }}</span>
+                  <span class="summary-bar">
+                    <el-progress :percentage="item.percent" :stroke-width="6" :show-text="false" color="#f59e0b" />
+                  </span>
+                  <span class="summary-count">{{ item.count }} 条 · {{ item.percent }}%</span>
+                </button>
+                <div v-else class="summary-row summary-row--static" aria-disabled="true">
+                  <span class="summary-label">{{ item.label }}</span>
+                  <span class="summary-bar">
+                    <el-progress :percentage="item.percent" :stroke-width="6" :show-text="false" color="#f59e0b" />
+                  </span>
+                  <span class="summary-count">{{ item.count }} 条 · {{ item.percent }}%</span>
+                </div>
+              </template>
+            </div>
+            <p class="summary-note">点击有值条目将用此关键词搜索并保留“有报错”条件；空值分组仅统计</p>
+          </section>
+        </div>
+
         <div class="filter-card">
           <div class="quick-filter-bar">
             <span class="quick-filter-label">快捷筛选</span>
@@ -486,7 +628,7 @@ onMounted(() => {
                 <span>{{ row.answer || row.errorMsg || '--' }}</span>
               </template>
             </el-table-column>
-            <el-table-column label="模型 / 状态" width="124">
+            <el-table-column label="模型 / 状态" width="112">
               <template #default="{ row }">
                 <div>{{ row.model || '--' }}</div>
                 <div v-if="row.errorMsg" class="err-line">有报错：{{ row.errorMsg }}</div>
@@ -500,7 +642,7 @@ onMounted(() => {
                 </el-tag>
               </template>
             </el-table-column>
-            <el-table-column label="排障标识" width="140">
+            <el-table-column label="排障标识" width="128">
               <template #default="{ row }">
                 <div class="trouble-line">
                   <span class="mono-text trouble-id" :title="row.conversationId || '无 conversationId'">
@@ -531,7 +673,7 @@ onMounted(() => {
                 </div>
               </template>
             </el-table-column>
-            <el-table-column label="时间" width="130">
+            <el-table-column label="时间" width="124">
               <template #default="{ row }">{{ formatTime(row.createdAt) }}</template>
             </el-table-column>
             <el-table-column label="操作" width="136" fixed="right">
@@ -604,6 +746,9 @@ onMounted(() => {
               <el-button @click="resetAiFilters">重置</el-button>
             </el-form-item>
           </el-form>
+          <div class="export-tip">
+            导出 CSV 含「工具调用次数 / 调用工具」两列，保留 UTF-8 BOM 与防公式注入转义
+          </div>
         </div>
 
         <div class="table-card">
@@ -833,6 +978,116 @@ onMounted(() => {
 </template>
 
 <style scoped>
+.summary-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  margin-bottom: 16px;
+}
+
+.summary-card {
+  padding: 16px 18px;
+}
+
+.summary-card__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.summary-card__head h3 {
+  color: var(--ocean-deep-900);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.summary-card__head span {
+  color: var(--ocean-muted);
+  font-size: 12px;
+}
+
+.summary-empty {
+  padding: 16px 0;
+  color: var(--ocean-muted);
+  font-size: 13px;
+}
+
+.summary-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.summary-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 6px 8px;
+  color: inherit;
+  text-align: left;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background-color 0.16s ease, border-color 0.16s ease;
+}
+
+.summary-row:hover {
+  background: #f8fbfe;
+  border-color: var(--ocean-border-soft);
+}
+
+.summary-row:focus-visible {
+  outline: 2px solid var(--ocean-cyan);
+  outline-offset: 1px;
+}
+
+.summary-row--static {
+  cursor: default;
+}
+
+.summary-row--static:hover {
+  background: transparent;
+  border-color: transparent;
+}
+
+.summary-note {
+  margin: 10px 0 0;
+  color: var(--ocean-muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.summary-label {
+  flex: 0 0 140px;
+  overflow: hidden;
+  color: var(--ocean-ink);
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.summary-bar {
+  flex: 1;
+  min-width: 60px;
+}
+
+.summary-count {
+  flex: 0 0 auto;
+  color: var(--ocean-secondary);
+  font-size: 12px;
+}
+
+.export-tip {
+  padding-bottom: 14px;
+  color: var(--ocean-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
 .sub-line {
   margin-top: 2px;
   color: var(--ocean-muted);

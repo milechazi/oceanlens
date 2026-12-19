@@ -32,6 +32,9 @@ const monitorTrend = computed(() => monitorMetrics.value.trend)
 const monitorMaxCalls = computed(() =>
   monitorTrend.value.reduce((max, day) => Math.max(max, Number(day.calls) || 0), 1)
 )
+const toolTotalCalls = computed(() =>
+  monitorMetrics.value.byTool.reduce((sum, item) => sum + (Number(item.calls) || 0), 0)
+)
 
 function monitorBarHeight(calls) {
   if (!calls) return 0
@@ -45,6 +48,26 @@ function monitorProblemHeight(day) {
 
 function formatCount(value) {
   return (Number(value) || 0).toLocaleString('zh-CN')
+}
+
+function toolSharePercent(calls) {
+  const total = toolTotalCalls.value
+  if (!total) return 0
+  return Math.round(((Number(calls) || 0) / total) * 1000) / 10
+}
+
+function successRateTone(rate) {
+  const value = Number(rate) || 0
+  if (value >= 95) return 'success'
+  if (value >= 80) return 'warning'
+  return 'danger'
+}
+
+function successRateColor(rate) {
+  const tone = successRateTone(rate)
+  if (tone === 'success') return '#14b8a6'
+  if (tone === 'warning') return '#f59e0b'
+  return '#dc2626'
 }
 
 async function loadAgentMonitor() {
@@ -231,7 +254,7 @@ defineExpose({ ensureLoaded, refresh })
     <section class="card monitor-section">
       <div class="monitor-section__head">
         <h3>工具调用明细分布（近 7 日）</h3>
-        <span class="monitor-section__sub">按 tool 聚合 toolTrace · 成功率 / 缓存命中 / 平均耗时</span>
+        <span class="monitor-section__sub">按 tool 聚合 toolTrace · 调用占比 / 成功率分级（≥95% / ≥80% / &lt;80%）/ 缓存命中 / 平均耗时</span>
       </div>
       <el-table
         :data="monitorMetrics.byTool"
@@ -249,10 +272,35 @@ defineExpose({ ensureLoaded, refresh })
         <el-table-column label="调用次数" width="96" align="right">
           <template #default="{ row }">{{ formatCount(row.calls) }}</template>
         </el-table-column>
+        <el-table-column label="调用占比" width="180">
+          <template #default="{ row }">
+            <div class="share-cell">
+              <el-progress
+                class="share-bar"
+                :percentage="toolSharePercent(row.calls)"
+                :stroke-width="8"
+                :show-text="false"
+                color="#0ea5e9"
+              />
+              <span class="share-text">{{ toolSharePercent(row.calls) }}%</span>
+            </div>
+          </template>
+        </el-table-column>
         <el-table-column label="成功率" width="150" align="right">
           <template #default="{ row }">
-            <span>{{ row.successRate }}%</span>
-            <span class="tool-sub">（{{ row.okCalls }}/{{ row.calls }}）</span>
+            <div class="rate-cell">
+              <span class="rate-text" :class="`rate-text--${successRateTone(row.successRate)}`">
+                {{ row.successRate }}%
+              </span>
+              <span class="tool-sub">（{{ row.okCalls }}/{{ row.calls }}）</span>
+            </div>
+            <el-progress
+              class="rate-bar"
+              :percentage="Number(row.successRate) || 0"
+              :stroke-width="6"
+              :show-text="false"
+              :color="successRateColor(row.successRate)"
+            />
           </template>
         </el-table-column>
         <el-table-column label="缓存命中" width="110" align="right">
@@ -353,6 +401,52 @@ defineExpose({ ensureLoaded, refresh })
 .tool-sub {
   color: var(--ocean-muted);
   font-size: 12px;
+}
+
+.share-cell {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.share-bar {
+  flex: 1;
+  min-width: 60px;
+}
+
+.share-text {
+  flex: 0 0 48px;
+  color: var(--ocean-secondary);
+  font-size: 12px;
+  text-align: right;
+}
+
+.rate-cell {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+.rate-text {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.rate-text--success {
+  color: #0f766e;
+}
+
+.rate-text--warning {
+  color: #b45309;
+}
+
+.rate-text--danger {
+  color: #b91c1c;
+}
+
+.rate-bar {
+  margin-top: 4px;
 }
 
 .kpi-label {

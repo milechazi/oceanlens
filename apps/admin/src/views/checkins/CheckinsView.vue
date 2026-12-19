@@ -155,14 +155,14 @@ onMounted(() => {
             </div>
           </template>
         </el-table-column>
-        <el-table-column label="实算距离 / 围栏半径" width="166" align="center">
+            <el-table-column label="实算距离 / 围栏半径" width="156" align="center">
           <template #default="{ row }">
             <el-tag type="success" effect="light">
               {{ row.distance_m }}m / {{ row.radius_m }}m
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="上报坐标" width="166">
+            <el-table-column label="上报坐标" width="156">
           <template #default="{ row }">
             <span class="mono-text coord-line">
               {{ Number(row.lng).toFixed(5) }}, {{ Number(row.lat).toFixed(5) }}
@@ -172,7 +172,7 @@ onMounted(() => {
         <el-table-column prop="note" label="打卡备注" min-width="180" show-overflow-tooltip>
           <template #default="{ row }">{{ row.note || '--' }}</template>
         </el-table-column>
-        <el-table-column label="打卡时间" width="150">
+            <el-table-column label="打卡时间" width="140">
           <template #default="{ row }">{{ formatTime(row.createdAt) }}</template>
         </el-table-column>
       </el-table>

@@ -192,28 +192,28 @@ onMounted(() => {
 
         <div class="table-card">
           <el-table :data="userList" v-loading="userLoading" stripe empty-text="暂无注册用户">
-            <el-table-column prop="username" label="账号" min-width="130" />
-            <el-table-column prop="nickname" label="昵称" min-width="130" />
-            <el-table-column label="学号 / 编号" width="130">
+            <el-table-column prop="username" label="账号" min-width="120" />
+            <el-table-column prop="nickname" label="昵称" min-width="120" />
+            <el-table-column label="学号 / 编号" width="120">
               <template #default="{ row }">{{ row.studentId || row.student_id || '未填写' }}</template>
             </el-table-column>
-            <el-table-column label="最近设备号（脱敏）" width="166">
+            <el-table-column label="最近设备号（脱敏）" width="150">
               <template #default="{ row }">
                 <span class="mono-text muted-cell">{{ row.deviceIdMasked || '未上报' }}</span>
               </template>
             </el-table-column>
-            <el-table-column label="识图 / 收藏" width="120" align="center">
+            <el-table-column label="识图 / 收藏" width="110" align="center">
               <template #default="{ row }">
                 {{ row.recognitionCount ?? 0 }} 次 / {{ row.favoriteCount ?? 0 }} 藏
               </template>
             </el-table-column>
-            <el-table-column label="最近登录" width="144">
+            <el-table-column label="最近登录" width="134">
               <template #default="{ row }">{{ formatTime(row.lastLoginAt ?? row.last_login_at) }}</template>
             </el-table-column>
-            <el-table-column label="注册时间" width="144">
+            <el-table-column label="注册时间" width="134">
               <template #default="{ row }">{{ formatTime(row.createdAt ?? row.created_at) }}</template>
             </el-table-column>
-            <el-table-column label="账号风控状态" width="148" fixed="right" align="center">
+            <el-table-column label="账号风控状态" width="138" fixed="right" align="center">
               <template #default="{ row }">
                 <div class="status-cell">
                   <el-switch
