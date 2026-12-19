@@ -169,6 +169,32 @@
 						</view>
 					</view>
 				</view>
+
+				<view class="setting-divider"></view>
+
+				<view class="setting-block">
+					<view class="setting-title-row">
+						<text class="setting-title-icon">🎚️</text>
+						<text class="setting-title">交互反馈</text>
+						<text class="setting-active-val">轻量克制</text>
+					</view>
+					<view class="feedback-row">
+						<view class="feedback-copy">
+							<text class="feedback-label">🔊 交互轻音效</text>
+							<text class="feedback-hint">水波、水滴与声纳轻音，仅在关键瞬间响起</text>
+						</view>
+						<switch class="feedback-switch" :checked="settingsStore.soundEnabled" :color="switchColor"
+							@change="onSoundSwitchChange" />
+					</view>
+					<view class="feedback-row">
+						<view class="feedback-copy">
+							<text class="feedback-label">📳 触感微震动</text>
+							<text class="feedback-hint">配合收藏、打卡与错误拦截提供轻震</text>
+						</view>
+						<switch class="feedback-switch" :checked="settingsStore.hapticEnabled" :color="switchColor"
+							@change="onHapticSwitchChange" />
+					</view>
+				</view>
 			</view>
 
 			<view class="note-card">
@@ -199,6 +225,7 @@
 	import { requireLogin } from '@/utils/auth-guard.js'
 	import { toast } from '@/utils/toast.js'
 	import { logWarn } from '@/utils/logger.js'
+	import { playFeedback } from '@/utils/sound.js'
 
 	export default {
 		setup() {
@@ -238,6 +265,9 @@
 			},
 			currentTextureLabel() {
 				return this.settingsStore.themeTextureLabel
+			},
+			switchColor() {
+				return this.settingsStore.themeTexture === 'abyss' ? '#38bdf8' : '#0e8c9e'
 			},
 			isLoggedIn() {
 				return this.userStore.isLogin
@@ -283,9 +313,21 @@
 				toast('字体已切换为：' + (item ? item.label : styleId), 'none')
 			},
 			changeTexture(texture) {
+				const changed = texture !== this.activeTexture
 				this.settingsStore.setThemeTexture(texture)
 				const item = THEME_TEXTURES.find(t => t.id === texture)
+				if (changed) playFeedback('ripple')
 				toast('纹理已切换为：' + (item ? item.label : texture), 'none')
+			},
+			onSoundSwitchChange(event) {
+				const enabled = !!(event && event.detail && event.detail.value)
+				this.settingsStore.setSoundEnabled(enabled)
+				toast(enabled ? '交互轻音效已开启' : '交互轻音效已关闭', 'none')
+			},
+			onHapticSwitchChange(event) {
+				const enabled = !!(event && event.detail && event.detail.value)
+				this.settingsStore.setHapticEnabled(enabled)
+				toast(enabled ? '触感微震动已开启' : '触感微震动已关闭', 'none')
 			},
 			async refreshStats() {
 				// 统计一律按当前用户取：登录看自己的，未登录看游客缓存
@@ -783,7 +825,7 @@
 		background-color: var(--cxk-chip-bg, rgba(255, 255, 255, 0.9));
 		border-radius: 14rpx;
 		border: 1rpx solid var(--cxk-chip-border, rgba(14, 116, 144, 0.16));
-		transition: all 0.2s ease;
+		transition: background-color 260ms ease, color 260ms ease, border-color 260ms ease, box-shadow 260ms ease, transform 110ms ease;
 	}
 
 	.setting-pill:active {
@@ -849,6 +891,42 @@
 		height: 1rpx;
 		background-color: var(--cxk-surface-border, rgba(14, 116, 144, 0.12));
 		margin: 18rpx 0;
+	}
+
+	.feedback-row {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 20rpx;
+		padding: 14rpx 0;
+	}
+
+	.feedback-row + .feedback-row {
+		border-top: 1rpx solid var(--cxk-surface-border, rgba(14, 116, 144, 0.12));
+	}
+
+	.feedback-copy {
+		flex: 1;
+		min-width: 0;
+		display: flex;
+		flex-direction: column;
+		gap: 6rpx;
+	}
+
+	.feedback-label {
+		font-size: 25rpx;
+		font-weight: 600;
+		color: var(--cxk-text-main, #0f2942);
+	}
+
+	.feedback-hint {
+		font-size: 20rpx;
+		line-height: 1.45;
+		color: var(--cxk-text-muted, #647d96);
+	}
+
+	.feedback-switch {
+		flex-shrink: 0;
 	}
 
 </style>

@@ -132,8 +132,8 @@
 			<!-- 3. 核心操作栏 -->
 			<view class="action-bar">
 				<view class="action-item" @click="toggleFavorite">
-					<image class="action-icon" :src="favorited ? '/static/icons/heart-fill.svg' : '/static/icons/heart.svg'"
-						mode="aspectFit"></image>
+					<image class="action-icon" :class="{ 'fav-pop': favoritePulse }"
+						:src="favorited ? '/static/icons/heart-fill.svg' : '/static/icons/heart.svg'" mode="aspectFit"></image>
 					<text class="action-text" :class="{ active: favorited }">{{ favorited ? '已收藏' : '收藏' }}</text>
 				</view>
 				<view class="action-item ai" @click="askAi">
@@ -466,6 +466,7 @@
 	import { isFavorite, toggleFavorite } from '@/utils/favorites.js'
 	import { toast } from '@/utils/toast.js'
 	import { stop } from '@/utils/tts.js'
+	import { playFeedback } from '@/utils/sound.js'
 
 
 	/**
@@ -609,6 +610,7 @@
 				brokenIndex: -1,
 				currentImage: 0,
 				favorited: false,
+				favoritePulse: false,
 				// 双模剧场：默认图集；有视频时用户可以切过去，视频报错自动退回
 				mediaMode: 'gallery',
 				videoFailed: false,
@@ -926,6 +928,10 @@
 		},
 		onUnload() {
 			stop()
+			if (this._favoritePulseTimer) {
+				clearTimeout(this._favoritePulseTimer)
+				this._favoritePulseTimer = null
+			}
 			// #ifdef H5
 			// 页面销毁必须摘掉监听，否则来回进出详情页会累积多个 scroll 回调
 			if (this._scrollHandler) {
@@ -1006,11 +1012,30 @@
 				const uid = user ? user.id : ''
 				this.favorited = isFavorite(uid, this.detail.id)
 			},
+			/** 收藏成功：图标弹性 Pop + 清脆水滴 + 轻震（取消收藏不触发正向反馈） */
+			pulseFavoriteIcon() {
+				if (this._favoritePulseTimer) {
+					clearTimeout(this._favoritePulseTimer)
+					this._favoritePulseTimer = null
+				}
+				this.favoritePulse = false
+				this.$nextTick(() => {
+					this.favoritePulse = true
+					this._favoritePulseTimer = setTimeout(() => {
+						this.favoritePulse = false
+						this._favoritePulseTimer = null
+					}, 440)
+				})
+			},
 			toggleFavorite() {
 				if (!this.detail) return
 				if (!requireLogin(ROUTES.DETAIL + '?id=' + this.detail.id)) return
 				const result = toggleFavorite(this.userStore.userInfo.id, this.detail.id)
 				this.favorited = result
+				if (result) {
+					this.pulseFavoriteIcon()
+					playFeedback('drop', { haptic: true })
+				}
 				toast(result ? '已加入收藏' : '已取消收藏')
 			},
 			/** 生境标签：跳到百科页并按该生境筛选 */

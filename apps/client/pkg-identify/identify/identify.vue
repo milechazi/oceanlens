@@ -191,7 +191,7 @@
 		</view>
 
 		<!-- 识别失败：说明原因并可直接重试，不白屏 -->
-		<view class="error-card" v-if="errorMessage && !isRecognizing">
+		<view class="error-card error-shake" v-if="errorMessage && !isRecognizing">
 			<view class="error-text">⚠️ {{ errorMessage }}</view>
 			<view class="btn-group retry-group">
 				<view class="btn primary" v-if="imagePath" @click="startRecognize">重试识别</view>
@@ -218,6 +218,7 @@
 	import { identify } from '@/api/ai.js'
 	import { findLocalSpeciesByName, deriveSafety, deriveHabitatZone, resolveMediaUrl } from '@/api/species.js'
 	import { stop } from '@/utils/tts.js'
+	import { playFeedback } from '@/utils/sound.js'
 	import { logWarn } from '@/utils/logger.js'
 
 	export default {
@@ -455,6 +456,7 @@
 
 			fail(message) {
 				this.errorMessage = message || '识别失败，请重试';
+				playFeedback('error', { haptic: true });
 				uni.showToast({ title: this.errorMessage, icon: 'none' });
 			},
 
@@ -489,6 +491,8 @@
 							others,
 							sceneContext: (data && data.sceneContext) || null
 						};
+						// 识图成功：柔和声纳回响 + 轻震，随后写入识别历史
+						playFeedback('sonar', { haptic: true });
 						// 识别成功后才写历史，避免"选过图"被当成"识别过"
 						await this.saveHistory(this.resultData);
 						uni.hideLoading();
@@ -496,6 +500,7 @@
 					} else {
 						uni.hideLoading();
 						this.errorMessage = '没有识别出海洋生物，换一张清晰的照片试试';
+						playFeedback('error', { haptic: true });
 					}
 				} catch (error) {
 					uni.hideLoading();
