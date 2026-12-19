@@ -456,6 +456,7 @@
 			this._channelInkTimer = null
 			this._feedRevealObserver = null
 			this._feedRevealFallbackTimer = null
+			this._feedRevealLayoutReady = false
 		},
 		onReady() {
 			// 频道下划线依赖真实布局宽度；字体加载完成后补测一次
@@ -464,9 +465,21 @@
 		onLoad() {
 			const detected = detectStatusBarHeight()
 			if (detected > 0) this.statusBarHeight = detected
-			this.loadStatic()
+			// 首屏头部/附近推荐/群系加载期间瀑布流会被推下：等这一帧布局稳定后再观察是否入视口
+			let pendingLayoutTasks = 2
+			const markFeedLayoutReady = () => {
+				pendingLayoutTasks -= 1
+				if (pendingLayoutTasks > 0) return
+				this._feedRevealLayoutReady = true
+				if (this.feedRevealPending && this.feed.length) this.scheduleFeedRevealObserver()
+			}
+			Promise.resolve(this.loadStatic()).then(markFeedLayoutReady, markFeedLayoutReady)
+			let contextTask = null
+			try {
+				contextTask = this.locationStore.ensureContext()
+			} catch (e) {}
+			Promise.resolve(contextTask).then(markFeedLayoutReady, markFeedLayoutReady)
 			this.reloadFeed()
-			this.locationStore.ensureContext()
 		},
 		onShow() {
 			this.settingsStore.applyToDom()
@@ -578,6 +591,7 @@
 						this.releaseFeedReveal()
 					}, 9000)
 				}
+				if (!this._feedRevealLayoutReady) return
 				this.$nextTick(() => {
 					if (!this.feedRevealPending) return
 					this.disconnectFeedRevealObserver()
