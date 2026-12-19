@@ -46,7 +46,7 @@
 			</view>
 		</view>
 
-		<!-- 首屏精选（仅综合推荐） -->
+		<!-- 首屏精选（仅综合推荐）：下列数值均为启动延迟；单卡 300ms。今日卡 180+300=480ms，群系第 5 卡 120+140+300=560ms -->
 		<block v-if="tab === 'all'">
 			<!-- WP19 顶部轻量海况、潮汐与场景定位胶囊 -->
 			<view class="geo-capsule ocean-rise" :class="'geo-level-' + geoSuitLevel" @click="goScene">
@@ -166,7 +166,7 @@
 		<block v-else>
 			<view class="waterfall">
 				<view class="column" v-for="(column, ci) in columns" :key="'col' + ci">
-					<view class="feed-card ocean-rise" :class="'card-' + item.cardType" v-for="(item, idx) in column"
+					<view class="feed-card ocean-rise" :class="['card-' + item.cardType, { 'feed-reveal-wait': feedRevealPending }]" v-for="(item, idx) in column"
 						:key="item.cardType + '-' + item.id + '-' + ci + '-' + idx + '-' + feedGeneration"
 						:style="{ animationDelay: cardRevealDelay(item) + 'ms' }" @click="onCardClick(item)">
 						<block v-if="item.cardType === 'video'">
@@ -375,6 +375,8 @@
 				loadMoreError: '',
 				activeVideo: null,
 				feedGeneration: 0,
+				// 默认首页停留时瀑布流在屏外：首批卡片先挂起，滚入视口再逐行入场
+				feedRevealPending: true,
 				channelInkX: 0,
 				channelInkReady: false,
 				// 自动播放默认静音：移动端浏览器会拦截"有声自动播放"
@@ -452,6 +454,8 @@
 			this._reqSeq = 0
 			this._channelInkShown = false
 			this._channelInkTimer = null
+			this._feedRevealObserver = null
+			this._feedRevealFallbackTimer = null
 		},
 		onReady() {
 			// 频道下划线依赖真实布局宽度；字体加载完成后补测一次
@@ -468,6 +472,7 @@
 			this.settingsStore.applyToDom()
 			this.locationStore.ensureContext()
 			this.scheduleChannelInkMeasure()
+			if (this.feedRevealPending && this.feed.length) this.scheduleFeedRevealObserver()
 		},
 		onHide() {
 			stop()
@@ -479,6 +484,11 @@
 				clearTimeout(this._channelInkTimer)
 				this._channelInkTimer = null
 			}
+			if (this._feedRevealFallbackTimer) {
+				clearTimeout(this._feedRevealFallbackTimer)
+				this._feedRevealFallbackTimer = null
+			}
+			this.disconnectFeedRevealObserver()
 			stop()
 		},
 
@@ -535,10 +545,56 @@
 			decorateFeedBatch(list) {
 				return (list || []).map((card, index) => Object.assign({}, card, { batchIdx: index }))
 			},
-			/** WP26：双列瀑布流按行错峰；第 1 行左→右、第 2 行左→右，错峰封顶 4 行 */
+			/**
+			 * WP26：双列瀑布流按行错峰；第 1 行左→右、第 2 行左→右，错峰封顶 4 行。
+			 * 返回启动延迟（最大 272ms）；配合 300ms 单卡动画，完整结束最晚约 572ms。
+			 */
 			cardRevealDelay(item) {
 				const idx = Math.max(0, Number(item && item.batchIdx) || 0)
 				return Math.min(Math.floor(idx / 2), 4) * 60 + (idx % 2) * 32
+			},
+			/** 首批瀑布流进入视口后放行逐行入场（屏外不空转掉动画） */
+			releaseFeedReveal() {
+				if (!this.feedRevealPending) return
+				this.feedRevealPending = false
+				this.disconnectFeedRevealObserver()
+				if (this._feedRevealFallbackTimer) {
+					clearTimeout(this._feedRevealFallbackTimer)
+					this._feedRevealFallbackTimer = null
+				}
+			},
+			disconnectFeedRevealObserver() {
+				if (this._feedRevealObserver) {
+					try { this._feedRevealObserver.disconnect() } catch (e) {}
+					this._feedRevealObserver = null
+				}
+			},
+			scheduleFeedRevealObserver() {
+				if (!this.feedRevealPending) return
+				if (!this._feedRevealFallbackTimer) {
+					// 极端端不支持视口观察器时的兜底，不让首批卡片长期停在透明态
+					this._feedRevealFallbackTimer = setTimeout(() => {
+						this._feedRevealFallbackTimer = null
+						this.releaseFeedReveal()
+					}, 9000)
+				}
+				this.$nextTick(() => {
+					if (!this.feedRevealPending) return
+					this.disconnectFeedRevealObserver()
+					try {
+						const observer = uni.createIntersectionObserver(this)
+						this._feedRevealObserver = observer
+						observer.relativeToViewport().observe('.waterfall', (res) => {
+							if (!this.feedRevealPending || !res) return
+							const ratio = Number(res.intersectionRatio) || 0
+							const visibleHeight = res.intersectionRect ? Number(res.intersectionRect.height) || 0 : 0
+							if (ratio > 0 || visibleHeight > 0) this.releaseFeedReveal()
+						})
+					} catch (e) {
+						// 不支持视口观察器的端直接放行，功能降级但不能隐藏内容
+						this.releaseFeedReveal()
+					}
+				})
 			},
 			/** 拉第一页（切频道 / 洗牌 / 下拉都会走这里） */
 			async reloadFeed() {
@@ -563,7 +619,10 @@
 					this.hasMore = false
 					this.errorMsg = (e && e.message) || '推荐流加载失败，请检查网络后重试'
 				} finally {
-					if (current === this._reqSeq) this.loading = false
+					if (current === this._reqSeq) {
+						this.loading = false
+						if (this.feedRevealPending && this.feed.length) this.scheduleFeedRevealObserver()
+					}
 				}
 			},
 			/** 触底追加 */
@@ -1433,6 +1492,11 @@
 		background: var(--cxk-surface, rgba(255, 255, 255, 0.94));
 		border: 1rpx solid var(--cxk-surface-border, rgba(14, 116, 144, 0.12));
 		box-shadow: var(--cxk-surface-shadow, 0 10rpx 28rpx rgba(13, 59, 102, 0.06));
+	}
+
+	/* 默认首页停留在顶部时，首批瀑布流卡片先停在首帧（不提前空转）；滚入视口后移除该类 */
+	.feed-card.feed-reveal-wait {
+		animation-play-state: paused;
 	}
 
 	.cover-img {

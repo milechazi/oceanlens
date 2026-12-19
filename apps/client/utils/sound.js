@@ -31,16 +31,21 @@ function ensureH5AudioContext() {
 	if (typeof window === 'undefined') return null
 	const Ctor = window.AudioContext || window.webkitAudioContext
 	if (!Ctor) return null
-	if (!h5AudioContext || h5AudioContext.state === 'closed') {
-		h5AudioContext = new Ctor()
-	}
-	if (h5AudioContext.state === 'suspended') {
-		try {
-			const resumed = h5AudioContext.resume()
+	try {
+		if (!h5AudioContext || h5AudioContext.state === 'closed') {
+			h5AudioContext = new Ctor()
+		}
+		const ctx = h5AudioContext
+		if (ctx.state === 'suspended') {
+			const resumed = ctx.resume()
 			if (resumed && typeof resumed.catch === 'function') resumed.catch(() => {})
-		} catch (e) {}
+		}
+		return ctx
+	} catch (e) {
+		// 音频不可用不影响业务：挂起/关闭状态都静默降级为无音效
+		h5AudioContext = null
+		return null
 	}
-	return h5AudioContext
 }
 
 function scheduleH5Tone(ctx, dest, now, options) {
@@ -74,33 +79,40 @@ function scheduleH5Tone(ctx, dest, now, options) {
 function playH5Feedback(kind) {
 	const ctx = ensureH5AudioContext()
 	if (!ctx) return
-	const now = ctx.currentTime + 0.012
-	const master = ctx.createGain()
-	master.gain.value = MASTER_VOLUME
-	master.connect(ctx.destination)
-	if (kind === 'drop') {
-		scheduleH5Tone(ctx, master, now, { type: 'sine', from: 760, to: 1380, duration: 0.24, attack: 0.006, gain: 0.56 })
-		scheduleH5Tone(ctx, master, now, { type: 'triangle', from: 1520, to: 1960, start: 0.012, duration: 0.17, attack: 0.006, gain: 0.18 })
-		setTimeout(() => { try { master.disconnect() } catch (e) {} }, 650)
-		return
+	let master = null
+	try {
+		const now = ctx.currentTime + 0.012
+		master = ctx.createGain()
+		master.gain.value = MASTER_VOLUME
+		master.connect(ctx.destination)
+		if (kind === 'drop') {
+			scheduleH5Tone(ctx, master, now, { type: 'sine', from: 760, to: 1380, duration: 0.24, attack: 0.006, gain: 0.56 })
+			scheduleH5Tone(ctx, master, now, { type: 'triangle', from: 1520, to: 1960, start: 0.012, duration: 0.17, attack: 0.006, gain: 0.18 })
+			setTimeout(() => { try { master.disconnect() } catch (e) {} }, 650)
+			return
+		}
+		if (kind === 'sonar') {
+			scheduleH5Tone(ctx, master, now, { type: 'sine', from: 660, to: 600, duration: 0.3, attack: 0.025, gain: 0.48 })
+			scheduleH5Tone(ctx, master, now, { type: 'sine', from: 600, to: 560, start: 0.11, duration: 0.24, attack: 0.02, gain: 0.21 })
+			scheduleH5Tone(ctx, master, now, { type: 'sine', from: 540, to: 510, start: 0.22, duration: 0.2, attack: 0.02, gain: 0.1 })
+			setTimeout(() => { try { master.disconnect() } catch (e) {} }, 850)
+			return
+		}
+		if (kind === 'error') {
+			scheduleH5Tone(ctx, master, now, { type: 'triangle', from: 190, to: 118, duration: 0.18, attack: 0.006, gain: 0.56 })
+			scheduleH5Tone(ctx, master, now, { type: 'sine', from: 110, to: 88, start: 0.015, duration: 0.2, attack: 0.01, gain: 0.22 })
+			setTimeout(() => { try { master.disconnect() } catch (e) {} }, 650)
+			return
+		}
+		// 默认 ripple：轻水波
+		scheduleH5Tone(ctx, master, now, { type: 'sine', from: 520, to: 370, duration: 0.22, attack: 0.03, gain: 0.48 })
+		scheduleH5Tone(ctx, master, now, { type: 'triangle', from: 780, to: 600, start: 0.02, duration: 0.18, attack: 0.025, gain: 0.21 })
+		setTimeout(() => { try { master.disconnect() } catch (e) {} }, 700)
+	} catch (e) {
+		if (master) {
+			try { master.disconnect() } catch (_) {}
+		}
 	}
-	if (kind === 'sonar') {
-		scheduleH5Tone(ctx, master, now, { type: 'sine', from: 660, to: 600, duration: 0.3, attack: 0.025, gain: 0.48 })
-		scheduleH5Tone(ctx, master, now, { type: 'sine', from: 600, to: 560, start: 0.11, duration: 0.24, attack: 0.02, gain: 0.21 })
-		scheduleH5Tone(ctx, master, now, { type: 'sine', from: 540, to: 510, start: 0.22, duration: 0.2, attack: 0.02, gain: 0.1 })
-		setTimeout(() => { try { master.disconnect() } catch (e) {} }, 850)
-		return
-	}
-	if (kind === 'error') {
-		scheduleH5Tone(ctx, master, now, { type: 'triangle', from: 190, to: 118, duration: 0.18, attack: 0.006, gain: 0.56 })
-		scheduleH5Tone(ctx, master, now, { type: 'sine', from: 110, to: 88, start: 0.015, duration: 0.2, attack: 0.01, gain: 0.22 })
-		setTimeout(() => { try { master.disconnect() } catch (e) {} }, 650)
-		return
-	}
-	// 默认 ripple：轻水波
-	scheduleH5Tone(ctx, master, now, { type: 'sine', from: 520, to: 370, duration: 0.22, attack: 0.03, gain: 0.48 })
-	scheduleH5Tone(ctx, master, now, { type: 'triangle', from: 780, to: 600, start: 0.02, duration: 0.18, attack: 0.025, gain: 0.21 })
-	setTimeout(() => { try { master.disconnect() } catch (e) {} }, 700)
 }
 // #endif
 
@@ -150,15 +162,30 @@ function playAppFeedback(kind) {
  * 轻音效和轻震各自受设置页开关控制，互不连带。
  */
 export function playFeedback(kind = 'ripple', options = {}) {
-	if (feedbackEnabled('soundEnabled')) {
-		// #ifdef H5
-		playH5Feedback(kind)
-		// #endif
-		// #ifdef APP-PLUS
-		playAppFeedback(kind)
-		// #endif
+	let wantHaptic = false
+	try {
+		wantHaptic = !!(options && options.haptic)
+	} catch (e) {}
+	// 声音与触感各自隔离：音频初始化/播放异常不能打断业务，也不能连带关闭触感
+	try {
+		if (feedbackEnabled('soundEnabled')) {
+			// #ifdef H5
+			try {
+				playH5Feedback(kind)
+			} catch (e) {}
+			// #endif
+			// #ifdef APP-PLUS
+			try {
+				playAppFeedback(kind)
+			} catch (e) {}
+			// #endif
+		}
+	} catch (e) {}
+	if (wantHaptic) {
+		try {
+			hapticFeedback()
+		} catch (e) {}
 	}
-	if (options && options.haptic) hapticFeedback()
 }
 
 /** 轻震颤：App-Plus 使用 uni.vibrateShort，H5 在支持时使用浏览器轻震 */
@@ -183,24 +210,29 @@ export function hapticFeedback() {
 export function releaseFeedbackAudio() {
 	// #ifdef H5
 	if (h5AudioContext) {
-		try {
-			h5AudioContext.close()
-		} catch (e) {}
+		const ctx = h5AudioContext
 		h5AudioContext = null
+		try {
+			const closed = ctx.close()
+			// close() 异步失败（例如上下文已关闭）不能冒泡为未处理拒绝
+			if (closed && typeof closed.catch === 'function') closed.catch(() => {})
+		} catch (e) {}
 	}
 	// #endif
 	// #ifdef APP-PLUS
 	if (appAudioPool) {
-		Object.keys(appAudioPool).forEach((kind) => {
+		const pool = appAudioPool
+		appAudioPool = null
+		Object.keys(pool).forEach((kind) => {
 			try {
-				const ctx = appAudioPool[kind]
+				const ctx = pool[kind]
 				if (ctx) {
 					ctx.stop()
-					ctx.destroy()
+					const destroyed = ctx.destroy()
+					if (destroyed && typeof destroyed.catch === 'function') destroyed.catch(() => {})
 				}
 			} catch (e) {}
 		})
-		appAudioPool = null
 	}
 	// #endif
 }
