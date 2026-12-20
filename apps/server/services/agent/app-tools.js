@@ -952,15 +952,14 @@ async function planCoastalItinerary(input = {}) {
 	const hasLng = input.lng !== undefined && input.lng !== null && input.lng !== ''
 	if (hasLat !== hasLng) return itineraryArgsError('参数校验失败：lat 与 lng 必须成对提供')
 	let origin = null
-	let requestedDatum = datum
 	if (hasLat) {
 		const parsed = amap.parseGeoCoords(input.lat, input.lng, datum)
 		if (!parsed.valid) {
 			const first = parsed.errors[0] || { message: '经纬度不合法' }
 			return itineraryArgsError(`参数校验失败：${first.message}`)
 		}
-		origin = { datum: parsed.datum, lat: parsed.wgs84.lat, lng: parsed.wgs84.lng }
-		requestedDatum = parsed.datum
+		// 内部排序与返回的 origin 始终是 WGS84 数值；原始输入基准单独保存在 inputDatum 供说明。
+		origin = { datum: 'WGS84', lat: parsed.wgs84.lat, lng: parsed.wgs84.lng }
 	}
 
 	let limit = 3
@@ -970,7 +969,7 @@ async function planCoastalItinerary(input = {}) {
 		}
 		limit = input.limit
 	}
-	if (!cityText && !origin) return itineraryArgsError('参数校验失败：请至少提供目标城市 city/place 或当前位置经纬度 lat/lng')
+	if (!cityText && !origin) return itineraryArgsError('参数校验失败：请至少提供目标城市 city/place 或当前位置经纬度 lat/lng', 'NEEDS_LOCATION')
 
 	let spotsResult
 	try {
@@ -1087,7 +1086,10 @@ async function planCoastalItinerary(input = {}) {
 		sourceLine
 	]
 	if (origin) {
-		lines.push(`- 规划起点：${requestedDatum} 输入已换算为 WGS84 (${origin.lat}, ${origin.lng})，按 services/geo.js Haversine 球面直线距离由近到远选取。`)
+		const basis = datum === 'GCJ02'
+			? `GCJ02 输入已换算为 WGS84 (${origin.lat}, ${origin.lng})`
+			: `WGS84 输入 (${origin.lat}, ${origin.lng})`
+		lines.push(`- 规划起点：${basis}，按 services/geo.js Haversine 球面直线距离由近到远选取。`)
 	} else {
 		lines.push('- 规划方式：按目标区域筛选后，以本地运营首推站为首站，其后每站按 Haversine 球面直线距离选择最近的下一站。')
 	}
@@ -1146,7 +1148,7 @@ async function planCoastalItinerary(input = {}) {
 		itinerary: {
 			mode,
 			region: mode === 'city' ? cityText : '',
-			origin: origin ? { datum: origin.datum, lat: origin.lat, lng: origin.lng } : null,
+			origin: origin ? { datum: 'WGS84', inputDatum: datum, lat: origin.lat, lng: origin.lng } : null,
 			matchedCount,
 			requestedStops: limit,
 			stops,

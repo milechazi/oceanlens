@@ -700,6 +700,7 @@ test('v4.3 WP28：城市别名规范化、典型城市命中与霞浦仅一站�
 	const xiamen = await runner.executeTool('plan_coastal_itinerary', { city: '厦门市' })
 	assert.equal(xiamen.ok, true)
 	assert.equal(xiamen.partial, false)
+	assert.equal(xiamen.reason, '')
 	assert.equal(xiamen.itinerary.mode, 'city')
 	assert.equal(xiamen.itinerary.region, '厦门市')
 	assert.equal(xiamen.itinerary.matchedCount, 2)
@@ -721,6 +722,7 @@ test('v4.3 WP28：城市别名规范化、典型城市命中与霞浦仅一站�
 	assert.equal(xiabu.ok, true)
 	assert.equal(xiabu.degraded, false)
 	assert.equal(xiabu.partial, true)
+	assert.equal(xiabu.reason, 'SINGLE_STOP_ONLY')
 	assert.equal(xiabu.itinerary.mode, 'city')
 	assert.equal(xiabu.itinerary.matchedCount, 1)
 	assert.equal(xiabu.itinerary.requestedStops, 3)
@@ -756,7 +758,7 @@ test('v4.3 WP28：经纬度模式复用 Haversine 就近排序并输出顺序卡
 	assert.equal(res.partial, false)
 	assert.equal(res.itinerary.mode, 'nearby')
 	assert.equal(res.itinerary.region, '')
-	assert.deepEqual(res.itinerary.origin, { datum: 'WGS84', lat: 25, lng: 118.65 })
+	assert.deepEqual(res.itinerary.origin, { datum: 'WGS84', inputDatum: 'WGS84', lat: 25, lng: 118.65 })
 	assert.equal(res.itinerary.matchedCount, 5, '示例坐标 50 km 内应真实命中 5 处观察点')
 	assert.deepEqual(res.itinerary.stops.map((s) => s.id), [1, 3, 6])
 	assert.deepEqual(res.itinerary.stops.map((s) => s.order), [1, 2, 3])
@@ -831,6 +833,7 @@ test('v4.3 WP28：未收录城市与空观察点库优雅降级，绝不编造�
 	assert.equal(missing.ok, false)
 	assert.equal(missing.degraded, true)
 	assert.equal(missing.partial, false)
+	assert.equal(missing.reason, 'CITY_NOT_FOUND')
 	assert.equal(missing.itinerary, null)
 	assert.deepEqual(missing.actions, [])
 	assert.equal(missing.promptText, '')
@@ -838,6 +841,7 @@ test('v4.3 WP28：未收录城市与空观察点库优雅降级，绝不编造�
 	const other = await runner.executeTool('plan_coastal_itinerary', { city: '北京' })
 	assert.equal(other.ok, false)
 	assert.equal(other.degraded, true)
+	assert.equal(other.reason, 'CITY_NOT_FOUND')
 	assert.match(other.summary, /暂未收录「北京」/)
 	assert.deepEqual(other.actions, [])
 })
@@ -849,10 +853,19 @@ test('v4.3 WP28：空观察点库不伪造结果，参数白名单与类型/范�
 	assert.equal(empty.ok, false)
 	assert.equal(empty.degraded, true)
 	assert.equal(empty.partial, false)
+	assert.equal(empty.reason, 'NO_SPOT_DATA')
 	assert.match(empty.summary, /暂未导入开放记录.*不会凭空编造观察点/)
 	assert.deepEqual(empty.actions, [])
 	assert.equal(empty.itinerary, null)
 	assert.equal(empty.promptText, '')
+	// preflight 对空库原因给出固定说明：聊天链路有可读结论，但零路线卡片、零站点提示词。
+	const emptyPreflight = await runner.runAgentPreflight({ userQuestion: '去泉州一天怎么安排观海路线' })
+	assert.equal(emptyPreflight.toolTrace.length, 1)
+	assert.equal(emptyPreflight.toolTrace[0].ok, false)
+	assert.deepEqual(emptyPreflight.actions, [])
+	assert.ok(emptyPreflight.extraKnowledge.includes('【海岸研学路线规划工具 · 暂无观察点数据】'))
+	assert.ok(emptyPreflight.extraKnowledge.includes('绝不编造观察点或开放时段'))
+	assert.ok(!emptyPreflight.extraKnowledge.includes('推荐研学顺序：'))
 
 	for (const badArgs of [
 		{},
@@ -884,6 +897,7 @@ test('v4.3 WP28：空观察点库不伪造结果，参数白名单与类型/范�
 		const bad = await runner.executeTool('plan_coastal_itinerary', badArgs)
 		assert.equal(bad.ok, false, '非法参数必须被拒绝：' + JSON.stringify(badArgs))
 		assert.equal(bad.degraded, true)
+		assert.equal(bad.reason, ['{}', '{"city":"   "}'].includes(JSON.stringify(badArgs)) ? 'NEEDS_LOCATION' : 'INVALID_ARGS')
 		assert.match(bad.summary, /参数校验失败/)
 		assert.deepEqual(bad.actions, [])
 		assert.equal(bad.promptText, '')
@@ -922,6 +936,8 @@ test('v4.3 WP28：Q9/Q10 路线变体零工具触发，路线/赶海清单/天�
 	// 纯实时海况查询仍走原通用工具，不被路线工具劫持。
 	assert.deepEqual(toolsOf('查一下平潭坛南湾现在天气和退潮时间'), ['get_coastal_weather_tide'])
 	assert.deepEqual(toolsOf('泉州今天的潮汐和风力怎么样'), ['get_coastal_weather_tide'])
+	assert.deepEqual(toolsOf('平潭未来一天潮汐怎么样'), ['get_coastal_weather_tide'])
+	assert.deepEqual(toolsOf('泉州未来一日潮汐如何'), ['get_coastal_weather_tide'])
 
 	// 带定位的“附近串联打卡”只走路线；单独规划结果永远不超过单轮 3 个工具硬上限。
 	const plan = runner.planIntentTools('附近有什么值得串联打卡的滩涂/湿地', { geoContext: { lat: 25.456, lng: 119.774, datum: 'WGS84' } })
@@ -935,7 +951,208 @@ test('v4.3 WP28：Q9/Q10 路线变体零工具触发，路线/赶海清单/天�
 		assert.deepEqual(noLocation[0].args, {})
 		const warm = await runner.executeTool(noLocation[0].tool, noLocation[0].args)
 		assert.equal(warm.ok, false)
+		assert.equal(warm.reason, 'NEEDS_LOCATION')
 		assert.match(warm.summary, /参数校验失败：请至少提供目标城市 city\/place 或当前位置经纬度 lat\/lng/)
 		assert.deepEqual(warm.actions, [])
 	}
+})
+
+/* ==================== v4.3 · WP28 初审复审回归（目的地 / 原因码 / GCJ02） ==================== */
+
+test('v4.3 WP28 复审：明确目的地优先于出发地或定位，未收录零卡片，多目的地歧义追问', async (t) => {
+	const { db } = await startServer(t)
+	seedLocalSpotsForItinerary(db)
+	speciesKb.refreshIndex()
+	const quanGeo = { lat: 24.957, lng: 118.674, datum: 'WGS84', label: '泉州洛阳桥附近' }
+
+	assert.deepEqual(runner.resolveItineraryDestination('从泉州去厦门一天怎么安排观海路线'), { city: '厦门', ambiguous: false, candidates: ['厦门'] })
+	assert.equal(runner.extractItineraryCity('青岛栈桥海岸'), '青岛')
+	assert.equal(runner.extractItineraryCity('从泉州去厦门一天怎么安排观海路线'), '厦门')
+
+	// “从泉州去厦门”必须取目的地厦门，而不是词表更靠前的出发地泉州；产出的两张卡片为真实厦门站 7、8。
+	const plan = runner.planIntentTools('从泉州去厦门一天怎么安排观海路线', { geoContext: quanGeo })
+	assert.equal(plan.length, 1)
+	assert.equal(plan[0].tool, 'plan_coastal_itinerary')
+	assert.deepEqual(plan[0].args, { city: '厦门' })
+	const xiamen = await runner.executeTool(plan[0].tool, plan[0].args, { geoContext: quanGeo })
+	assert.equal(xiamen.ok, true)
+	assert.equal(xiamen.reason, '')
+	assert.equal(xiamen.itinerary.region, '厦门')
+	assert.deepEqual(xiamen.itinerary.stops.map((s) => s.id), [7, 8])
+	assert.deepEqual(xiamen.itinerary.stops.map((s) => s.name), ['厦门五缘湾红树林湿地', '厦门鼓浪屿西南礁石潮间带'])
+	assert.deepEqual(xiamen.actions.map((a) => a.id), ['nav:spot_detail:7', 'nav:spot_detail:8'])
+	assert.deepEqual(xiamen.actions.map((a) => a.url), ['/pkg-checkin/detail/detail?id=7', '/pkg-checkin/detail/detail?id=8'])
+	assert.ok(!xiamen.actions.some((a) => /:1$|:3$|:6$/.test(a.id)), '不得返回出发地/定位泉州的卡片')
+
+	// 青岛只在海况快速入口、并不在本地路线观察点库：带泉州定位也必须识别青岛，明确未收录且零路线卡片。
+	const qingdaoQuestion = '青岛观海路线怎么安排'
+	const qingdaoPlan = runner.planIntentTools(qingdaoQuestion, { geoContext: quanGeo })
+	assert.equal(qingdaoPlan.length, 1)
+	assert.equal(qingdaoPlan[0].tool, 'plan_coastal_itinerary')
+	assert.deepEqual(qingdaoPlan[0].args, { city: '青岛' })
+	assert.equal(qingdaoPlan[0].args.lat, undefined)
+	const qingdao = await runner.executeTool(qingdaoPlan[0].tool, qingdaoPlan[0].args, { geoContext: quanGeo })
+	assert.equal(qingdao.ok, false)
+	assert.equal(qingdao.degraded, true)
+	assert.equal(qingdao.reason, 'CITY_NOT_FOUND')
+	assert.equal(qingdao.itinerary, null)
+	assert.deepEqual(qingdao.actions, [])
+	assert.equal(qingdao.promptText, '')
+	assert.match(qingdao.summary, /暂未收录「青岛」.*不会编造/)
+	const qingdaoPreflight = await runner.runAgentPreflight({ userQuestion: qingdaoQuestion, geoContext: quanGeo })
+	assert.equal(qingdaoPreflight.toolTrace.length, 1)
+	assert.equal(qingdaoPreflight.toolTrace[0].ok, false)
+	assert.match(qingdaoPreflight.toolTrace[0].summary, /暂未收录「青岛」/)
+	assert.deepEqual(qingdaoPreflight.actions, [], '未收录目的地不得回退泉州定位生成任何路线卡片')
+	assert.ok(qingdaoPreflight.extraKnowledge.includes('【海岸研学路线规划工具 · 目的地未收录】'))
+	assert.ok(qingdaoPreflight.extraKnowledge.includes('暂未收录'))
+	assert.ok(qingdaoPreflight.extraKnowledge.includes('没有推荐路线或站点，也没有生成任何路线卡片'))
+	assert.ok(qingdaoPreflight.extraKnowledge.includes('不要凭常识编造'))
+	assert.ok(!qingdaoPreflight.extraKnowledge.includes('推荐研学顺序：'))
+
+	// 完全不在任何词表的明确目的地也要传给工具并得到未收录结论，不能静默改成附近。
+	for (const [question, expectedCity] of [['从泉州去北京一天怎么安排观海路线', '北京'], ['去火星市一天怎么安排观海路线', '火星市']]) {
+		const unknownPlan = runner.planIntentTools(question, { geoContext: quanGeo })
+		assert.equal(unknownPlan.length, 1)
+		assert.equal(unknownPlan[0].tool, 'plan_coastal_itinerary')
+		assert.deepEqual(unknownPlan[0].args, { city: expectedCity })
+		const unknown = await runner.executeTool(unknownPlan[0].tool, unknownPlan[0].args, { geoContext: quanGeo })
+		assert.equal(unknown.ok, false)
+		assert.equal(unknown.reason, 'CITY_NOT_FOUND')
+		assert.deepEqual(unknown.actions, [])
+	}
+
+	// 多目的地歧义（“泉州和厦门”/“泉州还是厦门”）不选第一个、不回退定位，交 preflight 固定追问。
+	const ambiguousQuestion = '泉州和厦门一天观海路线怎么安排'
+	assert.deepEqual(runner.resolveItineraryDestination(ambiguousQuestion), { city: '', ambiguous: true, candidates: ['泉州', '厦门'] })
+	const ambiguousPlan = runner.planIntentTools(ambiguousQuestion, { geoContext: quanGeo })
+	assert.equal(ambiguousPlan.length, 1)
+	assert.equal(ambiguousPlan[0].tool, 'plan_coastal_itinerary')
+	assert.deepEqual(ambiguousPlan[0].args, {})
+	assert.equal(ambiguousPlan[0].plannerReason, 'AMBIGUOUS_DESTINATION')
+	assert.deepEqual(ambiguousPlan[0].plannerCandidates, ['泉州', '厦门'])
+	assert.match(ambiguousPlan[0].argsSummary, /待确认目的地：泉州 \/ 厦门/)
+	const ambiguous = await runner.executeTool(ambiguousPlan[0].tool, ambiguousPlan[0].args, {
+		geoContext: quanGeo,
+		plannerReason: ambiguousPlan[0].plannerReason,
+		plannerCandidates: ambiguousPlan[0].plannerCandidates
+	})
+	assert.equal(ambiguous.ok, false)
+	assert.equal(ambiguous.degraded, true)
+	assert.equal(ambiguous.reason, 'AMBIGUOUS_DESTINATION')
+	assert.equal(ambiguous.itinerary, null)
+	assert.deepEqual(ambiguous.actions, [])
+	assert.match(ambiguous.summary, /目的地不明确：可选 泉州 \/ 厦门.*确认只想规划哪一个/)
+	const ambiguousPreflight = await runner.runAgentPreflight({ userQuestion: ambiguousQuestion, geoContext: quanGeo })
+	assert.equal(ambiguousPreflight.toolTrace.length, 1)
+	assert.equal(ambiguousPreflight.toolTrace[0].ok, false)
+	assert.match(ambiguousPreflight.toolTrace[0].summary, /目的地不明确/)
+	assert.deepEqual(ambiguousPreflight.actions, [])
+	assert.ok(ambiguousPreflight.extraKnowledge.includes('【海岸研学路线规划工具 · 目的地需确认】'))
+	assert.ok(ambiguousPreflight.extraKnowledge.includes('没有擅自选择，也没有推荐路线或生成卡片'))
+	assert.ok(ambiguousPreflight.extraKnowledge.includes('不要默认选第一个'))
+	assert.ok(!ambiguousPreflight.extraKnowledge.includes('推荐研学顺序：'))
+
+	const eitherPlan = runner.planIntentTools('去泉州还是厦门一天怎么安排路线', { geoContext: quanGeo })
+	assert.equal(eitherPlan[0].plannerReason, 'AMBIGUOUS_DESTINATION')
+	assert.deepEqual(eitherPlan[0].plannerCandidates, ['泉州', '厦门'])
+	assert.deepEqual(eitherPlan[0].args, {})
+})
+
+test('v4.3 WP28 复审：单纯时间范围海况不被路线劫持，明确路线/清单的优先级保持', async (t) => {
+	await startServer(t)
+	speciesKb.refreshIndex()
+	const toolsOf = (question, options) => runner.planIntentTools(question, options).map((item) => item.tool)
+
+	// “一天/一日”仅描述未来时间范围，必须回到实时海况工具。
+	for (const question of ['平潭未来一天潮汐怎么样', '泉州未来一日潮汐如何', '查一下平潭坛南湾现在天气和退潮时间', '泉州今天的潮汐和风力怎么样']) {
+		const plan = runner.planIntentTools(question)
+		assert.deepEqual(plan.map((item) => item.tool), ['get_coastal_weather_tide'], '时间范围海况不得被误分流：' + question)
+		assert.ok(!plan.some((item) => item.tool === 'plan_coastal_itinerary' || item.tool === 'generate_tide_checklist'))
+	}
+	// 明确规划行程/玩一天的诉求仍只走路线规划。
+	for (const [question, expectedCity] of [['去泉州玩一天怎么安排观海路线', '泉州'], ['泉州一天观海路线怎么安排', '泉州'], ['平潭一日游行程怎么规划', '平潭']]) {
+		const plan = runner.planIntentTools(question)
+		assert.deepEqual(plan.map((item) => item.tool), ['plan_coastal_itinerary'], '明确行程应只走路线工具：' + question)
+		assert.equal(plan[0].args.city, expectedCity)
+	}
+	// 明确装备/安全诉求仍优先于路线与天气。
+	assert.deepEqual(toolsOf('去平潭赶海要带什么装备，注意什么安全？'), ['generate_tide_checklist'])
+	assert.deepEqual(toolsOf('去平潭赶海一天怎么安排路线，要带什么装备？'), ['generate_tide_checklist'])
+})
+
+test('v4.3 WP28 复审：缺定位与单站经 preflight 送入聊天链路，分别固定追问或单站说明', async (t) => {
+	const { db } = await startServer(t)
+	seedLocalSpotsForItinerary(db)
+	speciesKb.refreshIndex()
+
+	for (const question of ['推荐几个顺路的海岸观察点', '附近有什么值得串联打卡的滩涂/湿地']) {
+		const plan = runner.planIntentTools(question)
+		assert.deepEqual(plan.map((item) => item.tool), ['plan_coastal_itinerary'])
+		assert.deepEqual(plan[0].args, {})
+		const missing = await runner.executeTool(plan[0].tool, plan[0].args)
+		assert.equal(missing.ok, false)
+		assert.equal(missing.degraded, true)
+		assert.equal(missing.reason, 'NEEDS_LOCATION')
+		assert.equal(missing.itinerary, null)
+		assert.deepEqual(missing.actions, [])
+		assert.equal(missing.promptText, '')
+		assert.match(missing.summary, /参数校验失败：请至少提供目标城市 city\/place 或当前位置经纬度 lat\/lng/)
+		const preflight = await runner.runAgentPreflight({ userQuestion: question })
+		assert.equal(preflight.toolTrace.length, 1)
+		assert.equal(preflight.toolTrace[0].ok, false)
+		assert.deepEqual(preflight.actions, [])
+		assert.ok(preflight.extraKnowledge.includes('【海岸研学路线规划工具 · 需要补充目的地】'))
+		assert.ok(preflight.extraKnowledge.includes('没有规划路线或生成卡片'))
+		assert.ok(preflight.extraKnowledge.includes('请先简短追问用户想去的沿海城市'))
+		assert.ok(preflight.extraKnowledge.includes('不要猜测或默认用户在某个城市'))
+		assert.ok(!preflight.extraKnowledge.includes('推荐研学顺序：'))
+	}
+
+	// 霞浦仅一处真实站点：成功 partial 的原因码也透传，聊天链路有固定单站结论 + 详细档案，但只允许一张卡片。
+	const plan = runner.planIntentTools('去霞浦一天怎么安排观海路线')
+	const single = await runner.executeTool(plan[0].tool, plan[0].args)
+	assert.equal(single.ok, true)
+	assert.equal(single.partial, true)
+	assert.equal(single.reason, 'SINGLE_STOP_ONLY')
+	assert.deepEqual(single.actions.map((a) => a.id), ['nav:spot_detail:11'])
+	const preflight = await runner.runAgentPreflight({ userQuestion: '去霞浦一天怎么安排观海路线' })
+	assert.equal(preflight.toolTrace.length, 1)
+	assert.equal(preflight.toolTrace[0].ok, true)
+	assert.deepEqual(preflight.actions.map((a) => a.id), ['nav:spot_detail:11'])
+	assert.ok(preflight.extraKnowledge.includes('【海岸研学路线规划工具 · 仅单站】'))
+	assert.ok(preflight.extraKnowledge.includes('不得虚构第二站'))
+	assert.ok(preflight.extraKnowledge.includes('【海岸研学路线规划工具返回 · 目标区域「霞浦」】'))
+	assert.ok(preflight.extraKnowledge.includes('宁德霞浦北岐滩涂湿地'))
+	assert.ok(preflight.extraKnowledge.includes('开放时段（档案原文）'))
+	assert.ok(preflight.extraKnowledge.includes('仅命中 1 站，无站间换乘距离'))
+})
+
+test('v4.3 WP28 复审：GCJ02 输入换算后 origin 数值与 WGS84 标记一致，并保留 inputDatum', async (t) => {
+	const { db } = await startServer(t)
+	seedLocalSpotsForItinerary(db)
+	speciesKb.refreshIndex()
+	const amap = require('../clients/amap')
+	const gcjInput = amap.wgs84ToGcj02(25, 118.65)
+	const parsed = amap.parseGeoCoords(gcjInput.lat, gcjInput.lng, 'GCJ02')
+	assert.equal(parsed.valid, true)
+	assert.equal(parsed.datum, 'GCJ02')
+	const res = await runner.executeTool('plan_coastal_itinerary', { lat: gcjInput.lat, lng: gcjInput.lng, datum: 'GCJ02' })
+	assert.equal(res.ok, true)
+	assert.equal(res.cached, false)
+	assert.equal(res.itinerary.mode, 'nearby')
+	assert.equal(res.itinerary.origin.datum, 'WGS84', 'origin 数值是换算后的 WGS84，不能仍标记 GCJ02')
+	assert.equal(res.itinerary.origin.inputDatum, 'GCJ02', '必须单独保留输入基准供提示词说明')
+	assert.equal(res.itinerary.origin.lat, parsed.wgs84.lat)
+	assert.equal(res.itinerary.origin.lng, parsed.wgs84.lng)
+	assert.notEqual(res.itinerary.origin.lat, gcjInput.lat)
+	assert.notEqual(res.itinerary.origin.lng, gcjInput.lng)
+	assert.deepEqual(res.itinerary.stops.map((s) => s.id), [1, 3, 6])
+	for (const stop of res.itinerary.stops) {
+		assert.equal(stop.distanceFromOriginM, geoLib.haversineDistanceMeters(parsed.wgs84.lat, parsed.wgs84.lng, stop.lat, stop.lng))
+	}
+	assert.equal(res.itinerary.totalDistanceM, 13109)
+	assert.deepEqual(res.actions.map((a) => a.id), ['nav:spot_detail:1', 'nav:spot_detail:3', 'nav:spot_detail:6'])
+	assert.ok(res.promptText.includes(`GCJ02 输入已换算为 WGS84 (${parsed.wgs84.lat}, ${parsed.wgs84.lng})`))
+	assert.ok(res.promptText.includes('按 services/geo.js Haversine 球面直线距离由近到远选取'))
 })
