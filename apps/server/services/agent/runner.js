@@ -17,7 +17,7 @@ const appTools = require('./app-tools')
 const MAX_TOOL_ROUNDS = 4
 const MAX_TOOLS_PER_ROUND = 3
 
-/** 暴露给原生 Function Calling 模型与管理端文档的 7 个标准工具契约 */
+/** 暴露给原生 Function Calling 模型与管理端文档的 8 个标准工具契约 */
 const TOOL_DEFINITIONS = Object.freeze([
 	{
 		type: 'function',
@@ -63,6 +63,25 @@ const TOOL_DEFINITIONS = Object.freeze([
 					lng: { type: 'number', description: '可选 WGS84/GCJ02 经度（与 lat 成对提供）', minimum: -180, maximum: 180 }
 				},
 				required: ['place'],
+				additionalProperties: false
+			}
+		}
+	},
+	{
+		type: 'function',
+		function: {
+			name: 'plan_coastal_itinerary',
+			description: '海岸研学路线规划：按目标城市/区域或当前位置经纬度，从本地开放的 12 处海岸观察点真实档案筛选并规划 2–3 站顺路串联路线，返回建议顺序、开放时段、生境特色、潮汐安全提示、Haversine 站间距离及按顺序的 spot_detail 快捷跳转卡片',
+			parameters: {
+				type: 'object',
+				properties: {
+					city: { type: 'string', description: '目标沿海城市或区域，如：泉州、厦门、平潭、霞浦；与 place 为别名二选一；与 lat/lng 至少提供一组', minLength: 1, maxLength: 40 },
+					place: { type: 'string', description: 'city 的别名，如：泉州市、平潭；请勿与 city 同时提供不同值', minLength: 1, maxLength: 40 },
+					lat: { type: 'number', description: '当前位置纬度（与 lng 成对提供），范围 -90–90，拒绝 (0,0)', minimum: -90, maximum: 90 },
+					lng: { type: 'number', description: '当前位置经度（与 lat 成对提供），范围 -180–180，拒绝 (0,0)', minimum: -180, maximum: 180 },
+					datum: { type: 'string', enum: ['WGS84', 'GCJ02'], default: 'WGS84', description: '当前位置坐标基准，默认 WGS84；GCJ02 会换算为 WGS84 后再计算距离' },
+					limit: { type: 'integer', enum: [2, 3], default: 3, description: '期望精选的串联站数，仅支持 2 或 3，默认 3；本地仅命中 1 站时如实返回单站' }
+				},
 				additionalProperties: false
 			}
 		}
@@ -131,11 +150,30 @@ const TOOL_LABELS = Object.freeze({
 	search_species_kb: '检索海洋图鉴与讲解词库',
 	compare_species: '双物种科学对比',
 	generate_tide_checklist: '生成赶海安全与装备清单',
+	plan_coastal_itinerary: '规划海岸研学串联路线',
 	get_coastal_weather_tide: '调取实时海况与海洋潮汐',
 	search_nearby_spots: '检索高德周边海岸地标',
 	web_search: '联网检索权威公开资料',
 	fetch_webpage_summary: '安全读取外部网页正文'
 })
+
+/**
+ * WP28 路线工具已知结果码 → 固定聊天侧说明。失败时工具本身零动作、零提示词，
+ * preflight 据原因码把这些确定性结论写入 extraKnowledge，供 HTTP/WS 模型如实告知或追问。
+ */
+const ITINERARY_OUTCOME_GUIDANCE = Object.freeze({
+	CITY_NOT_FOUND: '【海岸研学路线规划工具 · 目的地未收录】用户指定的目的地不在本地开放观察点库中，本次没有推荐路线或站点，也没有生成任何路线卡片。请明确告知该目的地暂未收录，不要凭常识编造当地观察点、开放时段、距离或站间路线，也不要改用当前定位冒充完成；可请用户改选本地已收录的沿海目的地，或提供当前位置查询邻近站点。',
+	NO_SPOT_DATA: '【海岸研学路线规划工具 · 暂无观察点数据】本地开放观察点库当前没有可读记录，本次无法规划路线，没有站点也没有路线卡片。请如实告知暂时无法查询、稍后再试或联系管理员检查数据导入，绝不编造观察点或开放时段。',
+	NEEDS_LOCATION: '【海岸研学路线规划工具 · 需要补充目的地】用户尚未给出明确目的地，也没有可用的当前位置坐标，本次没有规划路线或生成卡片。请先简短追问用户想去的沿海城市/区域（最好只选一个），或询问是否提供当前位置；在用户补充前不要给出具体路线，不要猜测或默认用户在某个城市。',
+	AMBIGUOUS_DESTINATION: '【海岸研学路线规划工具 · 目的地需确认】用户提到多个可能的目的地，本次没有擅自选择，也没有推荐路线或生成卡片。请先请用户明确只想规划哪一个目的地（或改成一个城市加当前位置坐标），确认后再规划；不要默认选第一个，也不要罗列未核验的路线。',
+	SINGLE_STOP_ONLY: '【海岸研学路线规划工具 · 仅单站】本地在筛选范围内仅命中一处真实开放观察点，只能按工具返回的该站档案推荐单站深度研学，并明确告知无法组成多站串联；不得虚构第二站、开放时段、距离或补上其他城市站点。',
+	INVALID_ARGS: '【海岸研学路线规划工具 · 参数无效】本次调用没有提供合法且单一的沿海目的地或有效当前位置坐标，未规划路线、未生成卡片。请向用户说明需要有效的沿海城市/区域名称或合法的当前位置坐标，不要猜测地点或编造路线。',
+	SPOT_STORE_UNAVAILABLE: '【海岸研学路线规划工具 · 本地库暂不可用】本次读取开放观察点失败，没有路线或卡片。请如实告知暂时无法查询并建议稍后重试，不得编造任何站点、开放时段或距离。'
+})
+
+function itineraryOutcomeGuidance(reason) {
+	return Object.prototype.hasOwnProperty.call(ITINERARY_OUTCOME_GUIDANCE, reason) ? ITINERARY_OUTCOME_GUIDANCE[reason] : ''
+}
 
 const AGENT_TOOL_SYSTEM_GUARD = [
 	'【v4.0 工具调用与外部引用安全铁律】',
@@ -145,7 +183,7 @@ const AGENT_TOOL_SYSTEM_GUARD = [
 ].join('\n')
 
 /** 统一分发执行单个工具，返回标准化结果并捕获异常保证不崩主链路 */
-async function executeTool(toolName, rawArgs = {}, { geoContext = null, signal } = {}) {
+async function executeTool(toolName, rawArgs = {}, { geoContext = null, signal, plannerReason = '', plannerCandidates = [] } = {}) {
 	const startedAt = Date.now()
 	const args = (rawArgs && typeof rawArgs === 'object') ? rawArgs : {}
 
@@ -203,6 +241,52 @@ async function executeTool(toolName, rawArgs = {}, { geoContext = null, signal }
 				actions: res.actions || [],
 				checklist: res.checklist || null,
 				riskLevel: res.riskLevel || null
+			}
+		}
+
+		if (toolName === 'plan_coastal_itinerary') {
+			if (plannerReason === 'AMBIGUOUS_DESTINATION') {
+				const candidates = (Array.isArray(plannerCandidates) ? plannerCandidates : [])
+					.map((item) => String(item || '').trim().slice(0, 20))
+					.filter(Boolean)
+					.slice(0, 5)
+				return {
+					ok: false,
+					cached: false,
+					degraded: true,
+					partial: false,
+					reason: 'AMBIGUOUS_DESTINATION',
+					durationMs: Date.now() - startedAt,
+					summary: `目的地不明确：${candidates.length ? '可选 ' + candidates.join(' / ') : '未选定唯一目的地'}。请先确认只想规划哪一个沿海目的地。`,
+					promptText: '',
+					refs: [],
+					sources: [],
+					actions: [],
+					itinerary: null
+				}
+			}
+			const merged = Object.assign({}, args)
+			const hasOwnTarget = Boolean((typeof merged.city === 'string' && merged.city.trim()) || (typeof merged.place === 'string' && merged.place.trim()))
+			const hasOwnCoords = merged.lat !== undefined || merged.lng !== undefined
+			if (!hasOwnTarget && !hasOwnCoords && geoContext && Number.isFinite(Number(geoContext.lat)) && Number.isFinite(Number(geoContext.lng))) {
+				merged.lat = Number(geoContext.lat)
+				merged.lng = Number(geoContext.lng)
+				merged.datum = String(geoContext.datum || 'WGS84').trim().toUpperCase() === 'GCJ02' ? 'GCJ02' : 'WGS84'
+			}
+			const res = await appTools.planCoastalItinerary(merged)
+			return {
+				ok: Boolean(res.ok),
+				cached: Boolean(res.cached),
+				degraded: Boolean(res.degraded),
+				partial: Boolean(res.partial),
+				reason: res.reason || '',
+				durationMs: Date.now() - startedAt,
+				summary: res.summary || '',
+				promptText: res.promptText || '',
+				refs: [],
+				sources: [],
+				actions: res.actions || [],
+				itinerary: res.itinerary || null
 			}
 		}
 
@@ -368,6 +452,118 @@ function extractChecklistPlace(question) {
 }
 
 /**
+ * 路线工具的目的地词表：本地已收录的城市/区县 + 现有海况快速入口中的沿海目的地别名。
+ * 海况词表包含青岛/三亚等“外部目的地”，必须参与明确目的地识别，未收录时由路线工具明确降级，
+ * 不能因为本地词表没有就静默改用用户当前位置。
+ */
+const ITINERARY_REGION_HINTS = ['泉州', '厦门', '平潭', '霞浦', '福州', '宁德', '漳州', '莆田', '晋江', '石狮', '惠安', '东山', '丰泽', '洛江', '湖里', '思明', '青岛', '三亚']
+const ITINERARY_DESTINATION_TERMS = (() => {
+	const map = new Map()
+	for (const region of ITINERARY_REGION_HINTS) map.set(region, region)
+	for (const place of appTools.QUICK_COASTAL_PLACES) {
+		const canonical = ITINERARY_REGION_HINTS.find((region) => String(place.name || '').includes(region))
+		if (!canonical) continue
+		for (const kw of place.kw || []) {
+			if (kw && !map.has(kw)) map.set(kw, canonical)
+		}
+	}
+	return Array.from(map.entries()).sort((a, b) => b[0].length - a[0].length)
+})()
+const ITINERARY_DESTINATION_PATTERN = new RegExp(ITINERARY_DESTINATION_TERMS.map(([term]) => term).join('|'), 'g')
+const ITINERARY_DESTINATION_MAP = new Map(ITINERARY_DESTINATION_TERMS)
+const ITINERARY_GENERIC_PLACES = new Set(['海边', '海岸', '附近', '周边', '这里', '本地', '那里', '这边', '那边', '今天', '明天', '后天', '一天', '一日', '半日', '周末'])
+const ITINERARY_POLITE_PREFIX = /^(?:请问|请帮我|帮我|帮忙|麻烦|我想知道|想知道|你能|能不能|可以|可不可以|问一下|咨询一下|我想|想)+/
+const ITINERARY_RAW_DESTINATION = /^([\u4e00-\u9fa5]{2,20}?)(?=一天|一日|半日|周末|玩|游玩|旅游|旅行|观海|看海|看潮|潮汐|路线|行程|攻略|怎么|如何|附近|周边|打卡|研学|$)/
+// 纯目的地二选一（不一定出现“路线/行程”）：已识别出多个候选时，也应先追问而不是转去通用联网搜索。
+const ITINERARY_AMBIGUOUS_CHOICE = /怎么选|如何选|怎么挑|如何挑|选哪|选哪个|选哪一个|选哪里|挑哪|该选|该去哪|该去哪个|选择哪|哪个好|哪一个好|哪里好|去哪好|去哪儿好|哪个更|哪一个更|哪条更/
+
+function itineraryDestinationMentions(text) {
+	const out = []
+	ITINERARY_DESTINATION_PATTERN.lastIndex = 0
+	let match
+	while ((match = ITINERARY_DESTINATION_PATTERN.exec(text)) !== null) {
+		out.push({ term: match[0], city: ITINERARY_DESTINATION_MAP.get(match[0]), index: match.index, end: match.index + match[0].length })
+	}
+	return out
+}
+
+function cleanRawItineraryDestination(raw) {
+	const candidate = String(raw || '').trim().replace(/^(?:一趟|一次|一下|一个|个)+/, '')
+	const length = Array.from(candidate).length
+	if (length < 2 || length > 20 || ITINERARY_GENERIC_PLACES.has(candidate) || ITINERARY_DESTINATION_MAP.has(candidate)) return ''
+	if (/附近|周边|这里|本地|那里|哪里|哪个|什么|怎么|如何|推荐|值得|帮我|请问|想去|去|到|玩|旅游|攻略|路线|行程|观海|看海|前几天|后天/.test(candidate)) return ''
+	if (/[的了吗呢呀啊]$/.test(candidate)) return ''
+	return candidate
+}
+
+function rawItineraryDestination(segment) {
+	const text = String(segment || '').trim()
+	const hit = text.match(ITINERARY_RAW_DESTINATION)
+	return cleanRawItineraryDestination(hit ? hit[1] : '')
+}
+
+function resolutionFromDestinationMentions(mentions, text) {
+	const candidates = []
+	for (const item of mentions) if (!candidates.includes(item.city)) candidates.push(item.city)
+	if (!candidates.length) return { city: '', ambiguous: false, candidates: [] }
+	if (candidates.length === 1) return { city: candidates[0], ambiguous: false, candidates }
+	const first = mentions[0]
+	const last = mentions[mentions.length - 1]
+	const gap = text.slice(first.end, last.index)
+	if (/(?:还是|或者|或是|和|与|跟|及|、|，|,|\/|或)/.test(gap)) {
+		return { city: '', ambiguous: true, candidates }
+	}
+	// “漳州东山/福州平潭”这类相邻的行政区+具体地名是一个目的地，取更具体的后一个候选。
+	return { city: last.city, ambiguous: false, candidates }
+}
+
+function destinationFromItinerarySegment(segment) {
+	const text = String(segment || '').trim()
+	const mentions = itineraryDestinationMentions(text)
+	if (mentions.length) return resolutionFromDestinationMentions(mentions, text)
+	const raw = rawItineraryDestination(text)
+	return { city: raw, ambiguous: false, candidates: raw ? [raw] : [] }
+}
+
+function isOriginDestinationMention(text, index) {
+	const before = text.slice(Math.max(0, index - 8), index)
+	return /(?:我在|我现在在|现在在|身在|人在|位于|所在地(?:在|是)?|当前(?:位置)?(?:在|是)?|出发点(?:在|是)?|从|由)$/.test(before)
+}
+
+/**
+ * 识别明确的目的地而不是“句子里最先出现的城市”。
+ * 优先级：从 A 去 B 的 B → 去/到/前往 B → 无方向词时排除“我在 A / 从 A 出发”的出发点 → 明确单目的地。
+ * 多候选歧义返回 ambiguous:true（不猜）；完全未指定目的地才返回 city:''，供调用方回退定位。
+ */
+function resolveItineraryDestination(question) {
+	const q = String(question || '').replace(/\s+/g, '')
+	if (!q) return { city: '', ambiguous: false, candidates: [] }
+	const transfer = q.match(/(?:从|由)[\u4e00-\u9fa5]{2,15}?(?:出发)?(?:去|到|前往|往|抵达)(.+)$/)
+	if (transfer) {
+		const resolved = destinationFromItinerarySegment(transfer[1])
+		if (resolved.city || resolved.ambiguous) return resolved
+	}
+	const directionVerb = /想去|前往|抵达|到访|游览|玩转|奔向|去|到/g
+	let directional = null
+	let hit
+	while ((hit = directionVerb.exec(q)) !== null) {
+		const resolved = destinationFromItinerarySegment(q.slice(directionVerb.lastIndex))
+		if (resolved.city || resolved.ambiguous) directional = resolved
+	}
+	if (directional) return directional
+	const mentions = itineraryDestinationMentions(q).filter((item) => !isOriginDestinationMention(q, item.index))
+	if (mentions.length) return resolutionFromDestinationMentions(mentions, q)
+	const stripped = q.replace(ITINERARY_POLITE_PREFIX, '')
+	const raw = rawItineraryDestination(stripped)
+	return { city: raw, ambiguous: false, candidates: raw ? [raw] : [] }
+}
+
+/** 从路线规划问句中提取明确目的地（歧义或未指定时为空串；后者才允许回退当前位置）。 */
+function extractItineraryCity(question) {
+	return resolveItineraryDestination(question).city
+}
+
+/**
  * 智能工具意图规划器：零额外 LLM 往返延迟，根据本轮提问决定是否并行调取工具。
  * 故意克制：
  * - 普通闲聊或明显虚构商业票务（如游乐园门票/订票）不瞎发外部请求，严守 Q9/Q10 零幻觉拒答；
@@ -379,7 +575,7 @@ function planIntentTools(userQuestion, { mentionedSpecies = [], geoContext = nul
 
 	// Q9/Q10 防幻觉：虚构商业票务与库外虚构物种一律零工具触发，交由边界守门规则直接拒答。
 	const looksLikeFictionalBait = /沙漠骆驼蟹|蓝光飞鱼|外星|火星鱼/.test(q)
-	if (/游乐园|海底隧道|门票多少钱|帮我订|买票|订票|学生票/.test(q) || looksLikeFictionalBait) {
+	if (/游乐园|海底(?:观光)?隧道|观光隧道|门票多少钱|帮我订|买票|订票|学生票/.test(q) || looksLikeFictionalBait) {
 		return []
 	}
 
@@ -409,6 +605,16 @@ function planIntentTools(userQuestion, { mentionedSpecies = [], geoContext = nul
 	const mentionedPlace = appTools.QUICK_COASTAL_PLACES.find((p) => p.kw.some((k) => q.includes(k)))
 	const asksSeaWeather = /天气|潮汐|退潮|涨潮|干潮|满潮|赶海|海况|风力|气温|适合去|几点去|路线/.test(q)
 	const asksTideChecklist = /赶海|赶潮|下滩|挖蛤|拾贝|捡贝壳/.test(q) && /带什么|带啥|要带|装备|清单|准备什么|准备啥|注意事项|注意什么|注意哪些|安全|穿什么|穿啥|防护/.test(q)
+	const destinationResolution = resolveItineraryDestination(q)
+	const itineraryCity = destinationResolution.city
+	const ambiguousDestinationChoice = destinationResolution.ambiguous && ITINERARY_AMBIGUOUS_CHOICE.test(q)
+	// “未来一天/一日/半日”可能只是在描述海况时间范围，不单独作为行程意图；必须有明确规划/路线/游玩诉求。
+	// 当 resolver 已确认多个候选目的地时，“怎么选/选哪个/哪个好”等选择诉求直接进入歧义追问，不再落入 web_search。
+	const asksItinerary = (/路线|行程|攻略|一日游|一日行程|怎么安排|如何安排|怎么规划|如何规划|怎么逛|怎么玩|如何玩|去哪玩|串联|顺路|研学|打卡|游玩|旅游|玩一天|逛一天|游一天/.test(q) || ambiguousDestinationChoice) &&
+		Boolean(mentionedPlace || itineraryCity || destinationResolution.ambiguous || /观海|海岸|海边|沿海|观察点|滩涂|湿地|红树林|礁石|潮间带|海岛/.test(q))
+	// 优先级与互斥：带装备/安全诉求的赶海问句优先走赶海清单；纯路线/串联诉求才走路线规划，
+	// 并压过通用海况天气与周边搜索，避免一次提问重复触发多个地理工具。
+	const itineraryActive = asksItinerary && !asksTideChecklist
 	if (asksTideChecklist) {
 		let checklistArgs = null
 		if (mentionedPlace) {
@@ -435,6 +641,31 @@ function planIntentTools(userQuestion, { mentionedSpecies = [], geoContext = nul
 				tool: 'generate_tide_checklist',
 				args: checklistArgs,
 				argsSummary: checklistArgs.place || '当前定位'
+			})
+		}
+	} else if (itineraryActive) {
+		if (destinationResolution.ambiguous) {
+			// 多目的地（如“泉州和厦门”）既不猜第一个、也不回退当前位置；交 preflight 固定追问说明。
+			const candidates = destinationResolution.candidates.slice(0, 5).map((item) => String(item).slice(0, 20))
+			plan.push({
+				tool: 'plan_coastal_itinerary',
+				args: {},
+				argsSummary: `待确认目的地：${candidates.join(' / ')}`,
+				plannerReason: 'AMBIGUOUS_DESTINATION',
+				plannerCandidates: candidates
+			})
+		} else {
+			const itineraryArgs = {}
+			if (itineraryCity) itineraryArgs.city = itineraryCity
+			else if (geoContext && Number.isFinite(Number(geoContext.lat)) && Number.isFinite(Number(geoContext.lng))) {
+				itineraryArgs.lat = Number(geoContext.lat)
+				itineraryArgs.lng = Number(geoContext.lng)
+				itineraryArgs.datum = String(geoContext.datum || 'WGS84').trim().toUpperCase() === 'GCJ02' ? 'GCJ02' : 'WGS84'
+			}
+			plan.push({
+				tool: 'plan_coastal_itinerary',
+				args: itineraryArgs,
+				argsSummary: itineraryCity || (itineraryArgs.lat !== undefined ? String(geoContext.label || '当前位置').trim() || '当前位置' : '待确认位置')
 			})
 		}
 	} else if (mentionedPlace && asksSeaWeather) {
@@ -464,7 +695,7 @@ function planIntentTools(userQuestion, { mentionedSpecies = [], geoContext = nul
 	}
 
 	// 3. 明确搜周边海滩/湿地/海洋馆/打卡点
-	if (/附近.*(海滩|湿地|海洋馆|礁石|渔港|观察点|打卡点)|周边.*(海滩|湿地|观察点|去哪)|推荐.*(海滩|湿地|赶海点)/.test(q)) {
+	if (!asksTideChecklist && !itineraryActive && /附近.*(海滩|湿地|海洋馆|礁石|渔港|观察点|打卡点)|周边.*(海滩|湿地|观察点|去哪)|推荐.*(海滩|湿地|赶海点)/.test(q)) {
 		const region = mentionedPlace ? mentionedPlace.kw[0] : ''
 		plan.push({
 			tool: 'search_nearby_spots',
@@ -554,7 +785,12 @@ async function runAgentPreflight({
 		const callId = 'tc_' + crypto.randomBytes(4).toString('hex')
 		const label = TOOL_LABELS[step.tool] || step.tool
 		emitStart({ callId, tool: step.tool, label, argsSummary: step.argsSummary || '' })
-		const res = await executeTool(step.tool, step.args, { geoContext, signal })
+		const res = await executeTool(step.tool, step.args, {
+			geoContext,
+			signal,
+			plannerReason: step.plannerReason || '',
+			plannerCandidates: step.plannerCandidates || []
+		})
 		emitDone({
 			callId,
 			tool: step.tool,
@@ -591,6 +827,11 @@ async function runAgentPreflight({
 			durationMs: Number(res.durationMs) || 0,
 			summary: res.summary || ''
 		})
+		// 路线工具的失败/单站/追问原因即使没有站点详情，也要把固定结论送入聊天链路，不能只留在轨迹里。
+		if (step.tool === 'plan_coastal_itinerary') {
+			const guidance = itineraryOutcomeGuidance(res.reason)
+			if (guidance) knowledgeBlocks.push(guidance)
+		}
 		if (res.promptText) knowledgeBlocks.push(res.promptText)
 		if (Array.isArray(res.refs)) extraRefs.push(...res.refs)
 		if (Array.isArray(res.sources)) {
@@ -702,6 +943,8 @@ module.exports = {
 	AGENT_TOOL_SYSTEM_GUARD,
 	executeTool,
 	extractChecklistPlace,
+	extractItineraryCity,
+	resolveItineraryDestination,
 	planIntentTools,
 	runAgentPreflight,
 	runNativeToolLoop

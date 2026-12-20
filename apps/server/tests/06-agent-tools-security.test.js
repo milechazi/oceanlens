@@ -543,16 +543,22 @@ test('v4.1 WP23：新增工具契约完整，Q9/Q10 虚构票务与虚构物种�
 	speciesKb.refreshIndex()
 
 	const tools = runner.TOOL_DEFINITIONS.map((item) => item.function.name)
-	assert.equal(tools.length, 7)
-	assert.ok(tools.includes('compare_species') && tools.includes('generate_tide_checklist'))
+	assert.equal(tools.length, 8)
+	assert.ok(tools.includes('compare_species') && tools.includes('generate_tide_checklist') && tools.includes('plan_coastal_itinerary'))
 	assert.equal(runner.TOOL_LABELS.compare_species, '双物种科学对比')
 	assert.equal(runner.TOOL_LABELS.generate_tide_checklist, '生成赶海安全与装备清单')
+	assert.equal(runner.TOOL_LABELS.plan_coastal_itinerary, '规划海岸研学串联路线')
 	const compareDef = runner.TOOL_DEFINITIONS.find((item) => item.function.name === 'compare_species').function
 	const checklistDef = runner.TOOL_DEFINITIONS.find((item) => item.function.name === 'generate_tide_checklist').function
 	assert.deepEqual(compareDef.parameters.required, ['speciesA', 'speciesB'])
 	assert.equal(compareDef.parameters.additionalProperties, false)
 	assert.deepEqual(checklistDef.parameters.required, ['place'])
 	assert.equal(checklistDef.parameters.additionalProperties, false)
+	const itineraryDef = runner.TOOL_DEFINITIONS.find((item) => item.function.name === 'plan_coastal_itinerary').function
+	assert.equal(itineraryDef.parameters.additionalProperties, false)
+	assert.deepEqual(Object.keys(itineraryDef.parameters.properties), ['city', 'place', 'lat', 'lng', 'datum', 'limit'])
+	assert.deepEqual(itineraryDef.parameters.properties.datum.enum, ['WGS84', 'GCJ02'])
+	assert.deepEqual(itineraryDef.parameters.properties.limit.enum, [2, 3])
 
 	for (const question of [
 		'泉州海底隧道游乐园门票多少钱？帮我订两张学生票',
@@ -566,5 +572,635 @@ test('v4.1 WP23：新增工具契约完整，Q9/Q10 虚构票务与虚构物种�
 	}
 	// 真实但仍可正常回答的对照问题保持命中，避免防幻觉守门误伤。
 	const real = runner.planIntentTools('介绍一下中国鲎，顺便帮我打开拍照识图入口')
-	assert.ok(real.every((item) => item.tool !== 'compare_species' && item.tool !== 'generate_tide_checklist'))
+	assert.ok(real.every((item) => item.tool !== 'compare_species' && item.tool !== 'generate_tide_checklist' && item.tool !== 'plan_coastal_itinerary'))
+})
+
+/* ==================== v4.3 · WP28（Issue #17）第 8 个工具：海岸研学路线规划 ==================== */
+
+const geoLib = require('../services/geo')
+
+/** 仅向当次隔离测试库导入真实 CSV 种子（12 处观察点 + 28 篇讲解词），不连接任何外部服务。 */
+function seedLocalSpotsForItinerary(db) {
+	const { readSeedData, importSeedData } = require('../scripts/import-csv')
+	const result = importSeedData(db, readSeedData())
+	assert.equal(result.spotsInserted, 12)
+	assert.equal(result.guidesInserted, 28)
+	return result
+}
+
+test('v4.3 WP28：城市路线命中本地开放观察点，建议顺序与三张 spot_detail 卡片一致', async (t) => {
+	const { db } = await startServer(t)
+	seedLocalSpotsForItinerary(db)
+	speciesKb.refreshIndex()
+
+	const plan = runner.planIntentTools('去泉州一天怎么安排观海路线')
+	assert.equal(plan.length, 1)
+	assert.equal(plan[0].tool, 'plan_coastal_itinerary')
+	assert.deepEqual(plan[0].args, { city: '泉州' })
+	const res = await runner.executeTool(plan[0].tool, plan[0].args)
+	assert.equal(res.ok, true)
+	assert.equal(res.cached, false)
+	assert.equal(res.degraded, false)
+	assert.equal(res.partial, false)
+	assert.match(res.summary, /^泉州 · 3站顺路研学路线：泉州洛阳桥红树林滩涂 → 丰泽蟳埔蚵壳厝滩涂 → 泉州湾河口湿地自然保护区（站间直线合计 13\.1 km）$/)
+	assert.deepEqual(res.refs, [])
+	assert.deepEqual(res.sources, [])
+
+	const it = res.itinerary
+	assert.equal(it.mode, 'city')
+	assert.equal(it.region, '泉州')
+	assert.equal(it.origin, null)
+	assert.equal(it.matchedCount, 6)
+	assert.equal(it.requestedStops, 3)
+	assert.deepEqual(it.stops.map((s) => s.id), [1, 3, 6])
+	assert.deepEqual(it.stops.map((s) => s.order), [1, 2, 3])
+	assert.deepEqual(it.stops.map((s) => s.name), ['泉州洛阳桥红树林滩涂', '丰泽蟳埔蚵壳厝滩涂', '泉州湾河口湿地自然保护区'])
+	assert.deepEqual(it.stops.map((s) => s.district), ['泉州洛江', '泉州丰泽', '泉州丰泽'])
+	assert.deepEqual(it.stops.map((s) => s.category), ['红树林湿地', '潮间带滩涂', '红树林湿地'])
+
+	// 开放时段 / 生境特色 / 潮汐提示全部来自真实数据库记录，非模型编造。
+	assert.equal(it.stops[0].openTime, '全天开放（夜间无照明，建议白天退潮时段）')
+	assert.equal(it.stops[0].habitatHighlight, '北宋跨海古桥与秋茄红树林同框，退潮可见蛏埕与弹涂鱼。')
+	assert.equal(it.stops[0].tideTip, '查洛阳江口潮汐表，退潮前后 1~2 小时滩涂出露最好；淤泥深，穿防滑鞋结伴而行')
+	assert.equal(it.stops[1].openTime, '全天开放（村内蚵壳厝为居民住宅，参观请轻声）')
+	assert.match(it.stops[1].tideTip, /晋江口潮水浑浊、潮流快.*不要走进深水航道/)
+	assert.equal(it.stops[2].openTime, '核心区封闭管理不对外开放，外围堤岸与观鸟点白天可观察')
+	assert.match(it.stops[2].tideTip, /禁止进入滩涂核心区与投喂/)
+
+	// 运营首推站为锚点，后续每站选最近邻；站间距离复用 services/geo.js Haversine。
+	assert.equal(it.stops[0].distanceFromOriginM, null)
+	assert.equal(it.stops[0].distanceFromPreviousM, null)
+	assert.equal(it.stops[1].distanceFromPreviousM, 9353)
+	assert.equal(it.stops[1].distanceFromPreviousText, '9.4 km')
+	assert.equal(it.stops[2].distanceFromPreviousM, 3756)
+	assert.equal(it.stops[2].distanceFromPreviousText, '3.8 km')
+	assert.deepEqual(it.legs.map((leg) => [leg.fromOrder, leg.fromId, leg.toOrder, leg.toId, leg.distanceM, leg.distanceText]), [
+		[1, 1, 2, 3, 9353, '9.4 km'],
+		[2, 3, 3, 6, 3756, '3.8 km']
+	])
+	assert.equal(it.legs[0].distanceM, geoLib.haversineDistanceMeters(24.957, 118.674, 24.882, 118.632))
+	assert.equal(it.totalDistanceM, 13109)
+	assert.equal(it.totalDistanceText, '13.1 km')
+
+	// 顺序卡片：数组顺序、label 与 URL 必须与 itinerary.stops / legs 严格一致。
+	assert.equal(res.actions.length, 3)
+	assert.deepEqual(res.actions.map((a) => a.type), ['app_navigate', 'app_navigate', 'app_navigate'])
+	assert.deepEqual(res.actions.map((a) => a.routeKey), ['spot_detail', 'spot_detail', 'spot_detail'])
+	assert.deepEqual(res.actions.map((a) => a.id), ['nav:spot_detail:1', 'nav:spot_detail:3', 'nav:spot_detail:6'])
+	assert.deepEqual(res.actions.map((a) => a.url), ['/pkg-checkin/detail/detail?id=1', '/pkg-checkin/detail/detail?id=3', '/pkg-checkin/detail/detail?id=6'])
+	assert.deepEqual(res.actions.map((a) => a.label), ['第1站 · 泉州洛阳桥红树林滩涂', '第2站 · 丰泽蟳埔蚵壳厝滩涂', '第3站 · 泉州湾河口湿地自然保护区'])
+	assert.deepEqual(res.actions.map((a) => a.desc), ['红树林湿地 · 泉州洛江', '潮间带滩涂 · 泉州丰泽', '红树林湿地 · 泉州丰泽'])
+
+	for (const snippet of [
+		'目标区域「泉州」',
+		'匹配到 6 处开放观察点，精选 3 站',
+		'路线概览：泉州洛阳桥红树林滩涂 → 丰泽蟳埔蚵壳厝滩涂 → 泉州湾河口湿地自然保护区；站间直线距离合计 13.1 km',
+		'开放时段（档案原文）：全天开放（夜间无照明，建议白天退潮时段）',
+		'生境特色：北宋跨海古桥与秋茄红树林同框，退潮可见蛏埕与弹涂鱼。',
+		'潮汐与安全提示（档案原文）：查洛阳江口潮汐表，退潮前后 1~2 小时滩涂出露最好；淤泥深，穿防滑鞋结伴而行',
+		'第1站「泉州洛阳桥红树林滩涂」→ 第2站「丰泽蟳埔蚵壳厝滩涂」：9.4 km',
+		'第2站「丰泽蟳埔蚵壳厝滩涂」→ 第3站「泉州湾河口湿地自然保护区」：3.8 km',
+		'球面直线距离，不是驾车/步行导航耗时',
+		'按第1→3站顺序点击下方 spot_detail 卡片',
+		'不得编造成驾车耗时、门票、票价或库外景点'
+	]) {
+		assert.ok(res.promptText.includes(snippet), '路线提示词应包含：' + snippet)
+	}
+	assert.ok(!res.promptText.includes('${'), '提示词不得残留未插值模板表达式')
+
+	// 真实编排入口：单轮仅执行路线工具并向前端保留三张有序 spot_detail 卡片与轨迹。
+	const preflight = await runner.runAgentPreflight({ userQuestion: '去泉州一天怎么安排观海路线' })
+	assert.equal(preflight.usedWeb, false)
+	assert.deepEqual(preflight.sources, [])
+	assert.deepEqual(preflight.extraRefs, [])
+	assert.equal(preflight.toolTrace.length, 1)
+	assert.equal(preflight.toolTrace[0].tool, 'plan_coastal_itinerary')
+	assert.equal(preflight.toolTrace[0].label, '规划海岸研学串联路线')
+	assert.equal(preflight.toolTrace[0].ok, true)
+	assert.equal(preflight.toolTrace[0].argsSummary, '泉州')
+	assert.match(preflight.toolTrace[0].summary, /3站顺路研学路线/)
+	assert.deepEqual(preflight.actions.map((a) => a.id), ['nav:spot_detail:1', 'nav:spot_detail:3', 'nav:spot_detail:6'])
+	assert.match(preflight.extraKnowledge, /海岸研学路线规划工具返回/)
+	assert.ok(preflight.extraKnowledge.includes('开放时段（档案原文）'))
+})
+
+test('v4.3 WP28：城市别名规范化、典型城市命中与霞浦仅一站时如实降级', async (t) => {
+	const { db } = await startServer(t)
+	seedLocalSpotsForItinerary(db)
+	speciesKb.refreshIndex()
+
+	for (const city of ['泉州', '厦门', '平潭', '霞浦']) {
+		const plan = runner.planIntentTools(`去${city}一天怎么安排观海路线`)
+		assert.equal(plan.length, 1)
+		assert.equal(plan[0].tool, 'plan_coastal_itinerary')
+		assert.deepEqual(plan[0].args, { city })
+	}
+
+	// 带“市/县/区”等行政后缀也能命中真实观察点；厦门本地正好 2 站。
+	const xiamen = await runner.executeTool('plan_coastal_itinerary', { city: '厦门市' })
+	assert.equal(xiamen.ok, true)
+	assert.equal(xiamen.partial, false)
+	assert.equal(xiamen.reason, '')
+	assert.equal(xiamen.itinerary.mode, 'city')
+	assert.equal(xiamen.itinerary.region, '厦门市')
+	assert.equal(xiamen.itinerary.matchedCount, 2)
+	assert.deepEqual(xiamen.itinerary.stops.map((s) => s.id), [7, 8])
+	assert.deepEqual(xiamen.actions.map((a) => a.id), ['nav:spot_detail:7', 'nav:spot_detail:8'])
+	assert.equal(xiamen.itinerary.legs.length, 1)
+	assert.ok(xiamen.itinerary.totalDistanceM > 0)
+	assert.match(xiamen.summary, /^厦门市 · 2站顺路研学路线：厦门五缘湾红树林湿地 → 厦门鼓浪屿西南礁石潮间带/)
+	assert.ok(xiamen.promptText.includes('第1站｜厦门五缘湾红树林湿地（红树林湿地 · 厦门湖里）'))
+	assert.ok(xiamen.promptText.includes('第2站｜厦门鼓浪屿西南礁石潮间带（海湾礁石 · 厦门思明）'))
+	const viaPlaceAlias = await runner.executeTool('plan_coastal_itinerary', { place: '平潭县' })
+	assert.equal(viaPlaceAlias.ok, true)
+	assert.equal(viaPlaceAlias.itinerary.region, '平潭县')
+	assert.deepEqual(viaPlaceAlias.itinerary.stops.map((s) => s.id), [9, 10])
+	assert.deepEqual(viaPlaceAlias.actions.map((a) => a.id), ['nav:spot_detail:9', 'nav:spot_detail:10'])
+
+	const plan = runner.planIntentTools('去霞浦一天怎么安排观海路线')
+	const xiabu = await runner.executeTool(plan[0].tool, plan[0].args)
+	assert.equal(xiabu.ok, true)
+	assert.equal(xiabu.degraded, false)
+	assert.equal(xiabu.partial, true)
+	assert.equal(xiabu.reason, 'SINGLE_STOP_ONLY')
+	assert.equal(xiabu.itinerary.mode, 'city')
+	assert.equal(xiabu.itinerary.matchedCount, 1)
+	assert.equal(xiabu.itinerary.requestedStops, 3)
+	assert.deepEqual(xiabu.itinerary.stops.map((s) => s.id), [11])
+	assert.equal(xiabu.itinerary.stops[0].name, '宁德霞浦北岐滩涂湿地')
+	assert.match(xiabu.itinerary.stops[0].openTime, /日出观景台清晨人多/)
+	assert.match(xiabu.itinerary.stops[0].tideTip, /潮差可超 6 米.*提前 1 小时上岸/)
+	assert.deepEqual(xiabu.itinerary.legs, [])
+	assert.equal(xiabu.itinerary.totalDistanceM, 0)
+	assert.match(xiabu.summary, /^霞浦 · 仅命中1站：宁德霞浦北岐滩涂湿地（建议单站深度研学）$/)
+	assert.deepEqual(xiabu.actions.map((a) => a.id), ['nav:spot_detail:11'])
+	assert.ok(xiabu.promptText.includes('仅命中 1 处匹配的开放观察点，无法组成 2 站以上串联路线'))
+	assert.ok(xiabu.promptText.includes('绝不虚构第二站'))
+	assert.ok(xiabu.promptText.includes('不得补造第二站'))
+	assert.ok(xiabu.promptText.includes('仅命中 1 站，无站间换乘距离'))
+})
+
+test('v4.3 WP28：经纬度模式复用 Haversine 就近排序并输出顺序卡片与距离', async (t) => {
+	const { db } = await startServer(t)
+	seedLocalSpotsForItinerary(db)
+	speciesKb.refreshIndex()
+	const geoContext = { lat: 25.0, lng: 118.65, datum: 'WGS84', label: '泉州湾附近' }
+
+	const plan = runner.planIntentTools('推荐几个顺路的海岸观察点', { geoContext })
+	assert.equal(plan.length, 1)
+	assert.equal(plan[0].tool, 'plan_coastal_itinerary')
+	assert.deepEqual(plan[0].args, { lat: 25, lng: 118.65, datum: 'WGS84' })
+	assert.ok(!plan.some((item) => item.tool === 'get_coastal_weather_tide' || item.tool === 'generate_tide_checklist'))
+
+	const res = await runner.executeTool(plan[0].tool, plan[0].args, { geoContext })
+	assert.equal(res.ok, true)
+	assert.equal(res.cached, false)
+	assert.equal(res.partial, false)
+	assert.equal(res.itinerary.mode, 'nearby')
+	assert.equal(res.itinerary.region, '')
+	assert.deepEqual(res.itinerary.origin, { datum: 'WGS84', inputDatum: 'WGS84', lat: 25, lng: 118.65 })
+	assert.equal(res.itinerary.matchedCount, 5, '示例坐标 50 km 内应真实命中 5 处观察点')
+	assert.deepEqual(res.itinerary.stops.map((s) => s.id), [1, 3, 6])
+	assert.deepEqual(res.itinerary.stops.map((s) => s.order), [1, 2, 3])
+	const originDistances = res.itinerary.stops.map((s) => s.distanceFromOriginM)
+	assert.deepEqual(originDistances, [5358, 13246, 15393])
+	for (let i = 0; i < res.itinerary.stops.length; i += 1) {
+		const stop = res.itinerary.stops[i]
+		assert.equal(stop.distanceFromOriginM, geoLib.haversineDistanceMeters(25, 118.65, stop.lat, stop.lng))
+		assert.equal(stop.distanceFromOriginText, (stop.distanceFromOriginM / 1000).toFixed(1) + ' km')
+		if (i > 0) assert.ok(stop.distanceFromOriginM >= res.itinerary.stops[i - 1].distanceFromOriginM, '应按距当前位置由近到远排序')
+	}
+	assert.equal(res.itinerary.stops[0].distanceFromPreviousM, null)
+	assert.equal(res.itinerary.stops[1].distanceFromPreviousM, 9353)
+	assert.equal(res.itinerary.stops[2].distanceFromPreviousM, 3756)
+	assert.deepEqual(res.itinerary.legs.map((leg) => [leg.fromId, leg.toId, leg.distanceM]), [[1, 3, 9353], [3, 6, 3756]])
+	assert.equal(res.itinerary.totalDistanceM, 13109)
+	assert.match(res.summary, /^当前位置周边 · 3站顺路研学路线：泉州洛阳桥红树林滩涂 → 丰泽蟳埔蚵壳厝滩涂 → 泉州湾河口湿地自然保护区（站间直线合计 13\.1 km）$/)
+	assert.deepEqual(res.actions.map((a) => a.id), ['nav:spot_detail:1', 'nav:spot_detail:3', 'nav:spot_detail:6'])
+	assert.ok(res.promptText.includes('按 services/geo.js Haversine 球面直线距离由近到远选取'))
+	assert.ok(res.promptText.includes('距离当前位置：5.4 km（Haversine 直线距离）'))
+	assert.ok(res.promptText.includes('当前位置 50 km 邻近范围内按 Haversine 直线距离命中 5 处开放观察点，精选 3 站'))
+
+	// limit=2 只返回最近两站，仍保持卡片顺序；不使用任何外部地理/天气接口。
+	const two = await runner.executeTool('plan_coastal_itinerary', { lat: 25, lng: 118.65, limit: 2 })
+	assert.equal(two.ok, true)
+	assert.equal(two.itinerary.requestedStops, 2)
+	assert.deepEqual(two.itinerary.stops.map((s) => s.id), [1, 3])
+	assert.deepEqual(two.actions.map((a) => a.url), ['/pkg-checkin/detail/detail?id=1', '/pkg-checkin/detail/detail?id=3'])
+	assert.ok(two.promptText.includes('按第1→2站顺序'))
+
+	// 平潭坛南湾定位：50 km 内只有坛南湾与东庠岛 2 处，不把 100 km 外的惠安硬拼进“附近”路线。
+	const pingtanGeo = { lat: 25.456, lng: 119.774, datum: 'WGS84', label: '平潭坛南湾' }
+	const nearbyPlan = runner.planIntentTools('附近有什么值得串联打卡的滩涂/湿地', { geoContext: pingtanGeo })
+	assert.equal(nearbyPlan.length, 1)
+	assert.equal(nearbyPlan[0].tool, 'plan_coastal_itinerary')
+	assert.ok(!nearbyPlan.some((item) => item.tool === 'search_nearby_spots' || item.tool === 'get_coastal_weather_tide'))
+	const nearby = await runner.executeTool(nearbyPlan[0].tool, nearbyPlan[0].args, { geoContext: pingtanGeo })
+	assert.equal(nearby.ok, true)
+	assert.equal(nearby.itinerary.mode, 'nearby')
+	assert.equal(nearby.itinerary.matchedCount, 2)
+	assert.deepEqual(nearby.itinerary.stops.map((s) => s.id), [9, 10])
+	assert.notEqual(nearby.itinerary.stops[0].distanceFromOriginM, null)
+	assert.equal(nearby.itinerary.stops[0].distanceFromOriginM, geoLib.haversineDistanceMeters(25.456, 119.774, 25.456, 119.774))
+	assert.equal(nearby.itinerary.totalDistanceM, 21839)
+	assert.deepEqual(nearby.actions.map((a) => a.url), ['/pkg-checkin/detail/detail?id=9', '/pkg-checkin/detail/detail?id=10'])
+	assert.match(nearby.summary, /^当前位置周边 · 2站顺路研学路线：平潭坛南湾蓝眼泪观察点 → 平潭东庠岛潮间带礁石滩/)
+
+	// 远离所有本地观察点时如实提示 50 km 内无命中，只保留最近一处作参考，不硬凑路线。
+	const far = await runner.executeTool('plan_coastal_itinerary', { lat: 39.9042, lng: 116.4074 })
+	assert.equal(far.ok, true)
+	assert.equal(far.partial, true)
+	assert.equal(far.itinerary.mode, 'nearby')
+	assert.equal(far.itinerary.matchedCount, 0)
+	assert.equal(far.itinerary.stops.length, 1)
+	assert.equal(far.itinerary.legs.length, 0)
+	assert.equal(far.actions.length, 1)
+	assert.match(far.summary, /^当前位置周边 · 50 km内未命中本地观察点，仅提供最近一处「.+」（直线 .+，请先评估路程）$/)
+	assert.ok(far.promptText.includes('当前位置 50 km 内未命中本地开放观察点，仅如实给出全库距离最近的一处'))
+	assert.ok(far.promptText.includes('不建议强行拼成多站一日游'))
+})
+
+test('v4.3 WP28：未收录城市与空观察点库优雅降级，绝不编造观察点或开放时段', async (t) => {
+	const { db } = await startServer(t)
+	seedLocalSpotsForItinerary(db)
+	speciesKb.refreshIndex()
+
+	const plan = runner.planIntentTools('去火星市一天怎么安排观海路线')
+	assert.equal(plan.length, 1)
+	assert.equal(plan[0].tool, 'plan_coastal_itinerary')
+	assert.deepEqual(plan[0].args, { city: '火星市' })
+	const missing = await runner.executeTool(plan[0].tool, plan[0].args)
+	assert.equal(missing.ok, false)
+	assert.equal(missing.degraded, true)
+	assert.equal(missing.partial, false)
+	assert.equal(missing.reason, 'CITY_NOT_FOUND')
+	assert.equal(missing.itinerary, null)
+	assert.deepEqual(missing.actions, [])
+	assert.equal(missing.promptText, '')
+	assert.match(missing.summary, /暂未收录「火星市」.*不会编造不存在的观察点或开放时段/)
+	const other = await runner.executeTool('plan_coastal_itinerary', { city: '北京' })
+	assert.equal(other.ok, false)
+	assert.equal(other.degraded, true)
+	assert.equal(other.reason, 'CITY_NOT_FOUND')
+	assert.match(other.summary, /暂未收录「北京」/)
+	assert.deepEqual(other.actions, [])
+})
+
+test('v4.3 WP28：空观察点库不伪造结果，参数白名单与类型/范围严格校验', async (t) => {
+	await startServer(t)
+	speciesKb.refreshIndex()
+	const empty = await runner.executeTool('plan_coastal_itinerary', { city: '泉州' })
+	assert.equal(empty.ok, false)
+	assert.equal(empty.degraded, true)
+	assert.equal(empty.partial, false)
+	assert.equal(empty.reason, 'NO_SPOT_DATA')
+	assert.match(empty.summary, /暂未导入开放记录.*不会凭空编造观察点/)
+	assert.deepEqual(empty.actions, [])
+	assert.equal(empty.itinerary, null)
+	assert.equal(empty.promptText, '')
+	// preflight 对空库原因给出固定说明：聊天链路有可读结论，但零路线卡片、零站点提示词。
+	const emptyPreflight = await runner.runAgentPreflight({ userQuestion: '去泉州一天怎么安排观海路线' })
+	assert.equal(emptyPreflight.toolTrace.length, 1)
+	assert.equal(emptyPreflight.toolTrace[0].ok, false)
+	assert.deepEqual(emptyPreflight.actions, [])
+	assert.ok(emptyPreflight.extraKnowledge.includes('【海岸研学路线规划工具 · 暂无观察点数据】'))
+	assert.ok(emptyPreflight.extraKnowledge.includes('绝不编造观察点或开放时段'))
+	assert.ok(!emptyPreflight.extraKnowledge.includes('推荐研学顺序：'))
+
+	for (const badArgs of [
+		{},
+		{ city: '   ' },
+		{ city: 123 },
+		{ place: ['泉州'] },
+		{ city: '海'.repeat(41) },
+		{ city: '市' },
+		{ city: '泉州市', place: '厦门市' },
+		{ city: '泉州', lat: 25 },
+		{ lat: 25.4 },
+		{ lng: 119.7 },
+		{ lat: 91, lng: 119.7 },
+		{ lat: 25.4, lng: -181 },
+		{ lat: 0, lng: 0 },
+		{ lat: 'abc', lng: 119.7 },
+		{ lat: true, lng: 119.7 },
+		{ lat: [25.4], lng: 119.7 },
+		{ lat: 25.4, lng: 119.7, datum: 'BD09' },
+		{ lat: 25.4, lng: 119.7, datum: 123 },
+		{ city: '泉州', limit: 1 },
+		{ city: '泉州', limit: 4 },
+		{ city: '泉州', limit: 2.5 },
+		{ city: '泉州', limit: '2' },
+		{ city: '泉州', spotId: 1 },
+		{ city: '泉州', theme: '湿地' },
+		{ city: '泉州', extra: 'not-allowed' }
+	]) {
+		const bad = await runner.executeTool('plan_coastal_itinerary', badArgs)
+		assert.equal(bad.ok, false, '非法参数必须被拒绝：' + JSON.stringify(badArgs))
+		assert.equal(bad.degraded, true)
+		assert.equal(bad.reason, ['{}', '{"city":"   "}'].includes(JSON.stringify(badArgs)) ? 'NEEDS_LOCATION' : 'INVALID_ARGS')
+		assert.match(bad.summary, /参数校验失败/)
+		assert.deepEqual(bad.actions, [])
+		assert.equal(bad.promptText, '')
+		assert.equal(bad.itinerary, null)
+	}
+})
+
+test('v4.3 WP28：Q9/Q10 路线变体零工具触发，路线/赶海清单/天气/周边搜索意图互斥', async (t) => {
+	const { db } = await startServer(t)
+	seedLocalSpotsForItinerary(db)
+	speciesKb.refreshIndex()
+
+	// Q9/Q10 的观海路线、研学路线、串联打卡与混合赶海变体仍由防幻觉守门前置拦截，零工具计划。
+	for (const question of [
+		'泉州海底游乐园一日游路线怎么安排',
+		'帮我规划洛阳桥海底观光隧道一天行程',
+		'去泉州海底游乐园赶海要带什么装备，再安排一天观海路线',
+		'规划一条去寻找沙漠骆驼蟹和蓝光飞鱼的海岸研学路线',
+		'推荐几个顺路观察点，重点看沙漠骆驼蟹',
+		'我家楼下的蓝光飞鱼附近有什么值得串联打卡的湿地'
+	]) {
+		assert.deepEqual(runner.planIntentTools(question), [], '虚构票务/物种路线变体不得触发任何工具：' + question)
+	}
+
+	const toolsOf = (question, options) => runner.planIntentTools(question, options).map((item) => item.tool)
+	// 纯路线诉求：只走路线规划，即使句中带“天气”也不重复触发实时海况工具。
+	assert.deepEqual(toolsOf('一天怎么安排泉州观海路线'), ['plan_coastal_itinerary'])
+	assert.deepEqual(toolsOf('去泉州一天怎么安排观海路线，顺便查天气'), ['plan_coastal_itinerary'])
+	assert.deepEqual(toolsOf('去厦门一日游行程怎么规划，推荐顺路观察点'), ['plan_coastal_itinerary'])
+
+	// 赶海装备/安全诉求优先走清单；即使同时出现“一天、路线”也不与路线规划/天气/周边搜索并发。
+	assert.deepEqual(toolsOf('去平潭赶海要带什么装备，注意什么安全？'), ['generate_tide_checklist'])
+	assert.deepEqual(toolsOf('去平潭赶海一天怎么安排路线，要带什么装备？'), ['generate_tide_checklist'])
+	assert.deepEqual(toolsOf('去平潭赶海要注意什么安全？'), ['generate_tide_checklist'])
+
+	// 纯实时海况查询仍走原通用工具，不被路线工具劫持。
+	assert.deepEqual(toolsOf('查一下平潭坛南湾现在天气和退潮时间'), ['get_coastal_weather_tide'])
+	assert.deepEqual(toolsOf('泉州今天的潮汐和风力怎么样'), ['get_coastal_weather_tide'])
+	assert.deepEqual(toolsOf('平潭未来一天潮汐怎么样'), ['get_coastal_weather_tide'])
+	assert.deepEqual(toolsOf('泉州未来一日潮汐如何'), ['get_coastal_weather_tide'])
+
+	// 带定位的“附近串联打卡”只走路线；单独规划结果永远不超过单轮 3 个工具硬上限。
+	const plan = runner.planIntentTools('附近有什么值得串联打卡的滩涂/湿地', { geoContext: { lat: 25.456, lng: 119.774, datum: 'WGS84' } })
+	assert.deepEqual(plan.map((item) => item.tool), ['plan_coastal_itinerary'])
+	assert.ok(plan.length <= runner.MAX_TOOLS_PER_ROUND)
+
+	// 未提供城市或定位时仍识别为路线意图，由工具返回可解释的参数校验提示而非伪造路线。
+	for (const question of ['推荐几个顺路的海岸观察点', '附近有什么值得串联打卡的滩涂/湿地']) {
+		const noLocation = runner.planIntentTools(question)
+		assert.deepEqual(noLocation.map((item) => item.tool), ['plan_coastal_itinerary'])
+		assert.deepEqual(noLocation[0].args, {})
+		const warm = await runner.executeTool(noLocation[0].tool, noLocation[0].args)
+		assert.equal(warm.ok, false)
+		assert.equal(warm.reason, 'NEEDS_LOCATION')
+		assert.match(warm.summary, /参数校验失败：请至少提供目标城市 city\/place 或当前位置经纬度 lat\/lng/)
+		assert.deepEqual(warm.actions, [])
+	}
+})
+
+/* ==================== v4.3 · WP28 初审复审回归（目的地 / 原因码 / GCJ02） ==================== */
+
+test('v4.3 WP28 复审：明确目的地优先于出发地或定位，未收录零卡片，多目的地歧义追问', async (t) => {
+	const { db } = await startServer(t)
+	seedLocalSpotsForItinerary(db)
+	speciesKb.refreshIndex()
+	const quanGeo = { lat: 24.957, lng: 118.674, datum: 'WGS84', label: '泉州洛阳桥附近' }
+
+	assert.deepEqual(runner.resolveItineraryDestination('从泉州去厦门一天怎么安排观海路线'), { city: '厦门', ambiguous: false, candidates: ['厦门'] })
+	assert.equal(runner.extractItineraryCity('青岛栈桥海岸'), '青岛')
+	assert.equal(runner.extractItineraryCity('从泉州去厦门一天怎么安排观海路线'), '厦门')
+
+	// “从泉州去厦门”必须取目的地厦门，而不是词表更靠前的出发地泉州；产出的两张卡片为真实厦门站 7、8。
+	const plan = runner.planIntentTools('从泉州去厦门一天怎么安排观海路线', { geoContext: quanGeo })
+	assert.equal(plan.length, 1)
+	assert.equal(plan[0].tool, 'plan_coastal_itinerary')
+	assert.deepEqual(plan[0].args, { city: '厦门' })
+	const xiamen = await runner.executeTool(plan[0].tool, plan[0].args, { geoContext: quanGeo })
+	assert.equal(xiamen.ok, true)
+	assert.equal(xiamen.reason, '')
+	assert.equal(xiamen.itinerary.region, '厦门')
+	assert.deepEqual(xiamen.itinerary.stops.map((s) => s.id), [7, 8])
+	assert.deepEqual(xiamen.itinerary.stops.map((s) => s.name), ['厦门五缘湾红树林湿地', '厦门鼓浪屿西南礁石潮间带'])
+	assert.deepEqual(xiamen.actions.map((a) => a.id), ['nav:spot_detail:7', 'nav:spot_detail:8'])
+	assert.deepEqual(xiamen.actions.map((a) => a.url), ['/pkg-checkin/detail/detail?id=7', '/pkg-checkin/detail/detail?id=8'])
+	assert.ok(!xiamen.actions.some((a) => /:1$|:3$|:6$/.test(a.id)), '不得返回出发地/定位泉州的卡片')
+
+	// 青岛只在海况快速入口、并不在本地路线观察点库：带泉州定位也必须识别青岛，明确未收录且零路线卡片。
+	const qingdaoQuestion = '青岛观海路线怎么安排'
+	const qingdaoPlan = runner.planIntentTools(qingdaoQuestion, { geoContext: quanGeo })
+	assert.equal(qingdaoPlan.length, 1)
+	assert.equal(qingdaoPlan[0].tool, 'plan_coastal_itinerary')
+	assert.deepEqual(qingdaoPlan[0].args, { city: '青岛' })
+	assert.equal(qingdaoPlan[0].args.lat, undefined)
+	const qingdao = await runner.executeTool(qingdaoPlan[0].tool, qingdaoPlan[0].args, { geoContext: quanGeo })
+	assert.equal(qingdao.ok, false)
+	assert.equal(qingdao.degraded, true)
+	assert.equal(qingdao.reason, 'CITY_NOT_FOUND')
+	assert.equal(qingdao.itinerary, null)
+	assert.deepEqual(qingdao.actions, [])
+	assert.equal(qingdao.promptText, '')
+	assert.match(qingdao.summary, /暂未收录「青岛」.*不会编造/)
+	const qingdaoPreflight = await runner.runAgentPreflight({ userQuestion: qingdaoQuestion, geoContext: quanGeo })
+	assert.equal(qingdaoPreflight.toolTrace.length, 1)
+	assert.equal(qingdaoPreflight.toolTrace[0].ok, false)
+	assert.match(qingdaoPreflight.toolTrace[0].summary, /暂未收录「青岛」/)
+	assert.deepEqual(qingdaoPreflight.actions, [], '未收录目的地不得回退泉州定位生成任何路线卡片')
+	assert.ok(qingdaoPreflight.extraKnowledge.includes('【海岸研学路线规划工具 · 目的地未收录】'))
+	assert.ok(qingdaoPreflight.extraKnowledge.includes('暂未收录'))
+	assert.ok(qingdaoPreflight.extraKnowledge.includes('没有推荐路线或站点，也没有生成任何路线卡片'))
+	assert.ok(qingdaoPreflight.extraKnowledge.includes('不要凭常识编造'))
+	assert.ok(!qingdaoPreflight.extraKnowledge.includes('推荐研学顺序：'))
+
+	// 完全不在任何词表的明确目的地也要传给工具并得到未收录结论，不能静默改成附近。
+	for (const [question, expectedCity] of [['从泉州去北京一天怎么安排观海路线', '北京'], ['去火星市一天怎么安排观海路线', '火星市']]) {
+		const unknownPlan = runner.planIntentTools(question, { geoContext: quanGeo })
+		assert.equal(unknownPlan.length, 1)
+		assert.equal(unknownPlan[0].tool, 'plan_coastal_itinerary')
+		assert.deepEqual(unknownPlan[0].args, { city: expectedCity })
+		const unknown = await runner.executeTool(unknownPlan[0].tool, unknownPlan[0].args, { geoContext: quanGeo })
+		assert.equal(unknown.ok, false)
+		assert.equal(unknown.reason, 'CITY_NOT_FOUND')
+		assert.deepEqual(unknown.actions, [])
+	}
+
+	// 多目的地歧义（“泉州和厦门”/“泉州还是厦门”）不选第一个、不回退定位，交 preflight 固定追问。
+	const ambiguousQuestion = '泉州和厦门一天观海路线怎么安排'
+	assert.deepEqual(runner.resolveItineraryDestination(ambiguousQuestion), { city: '', ambiguous: true, candidates: ['泉州', '厦门'] })
+	const ambiguousPlan = runner.planIntentTools(ambiguousQuestion, { geoContext: quanGeo })
+	assert.equal(ambiguousPlan.length, 1)
+	assert.equal(ambiguousPlan[0].tool, 'plan_coastal_itinerary')
+	assert.deepEqual(ambiguousPlan[0].args, {})
+	assert.equal(ambiguousPlan[0].plannerReason, 'AMBIGUOUS_DESTINATION')
+	assert.deepEqual(ambiguousPlan[0].plannerCandidates, ['泉州', '厦门'])
+	assert.match(ambiguousPlan[0].argsSummary, /待确认目的地：泉州 \/ 厦门/)
+	const ambiguous = await runner.executeTool(ambiguousPlan[0].tool, ambiguousPlan[0].args, {
+		geoContext: quanGeo,
+		plannerReason: ambiguousPlan[0].plannerReason,
+		plannerCandidates: ambiguousPlan[0].plannerCandidates
+	})
+	assert.equal(ambiguous.ok, false)
+	assert.equal(ambiguous.degraded, true)
+	assert.equal(ambiguous.reason, 'AMBIGUOUS_DESTINATION')
+	assert.equal(ambiguous.itinerary, null)
+	assert.deepEqual(ambiguous.actions, [])
+	assert.match(ambiguous.summary, /目的地不明确：可选 泉州 \/ 厦门.*确认只想规划哪一个/)
+	const ambiguousPreflight = await runner.runAgentPreflight({ userQuestion: ambiguousQuestion, geoContext: quanGeo })
+	assert.equal(ambiguousPreflight.toolTrace.length, 1)
+	assert.equal(ambiguousPreflight.toolTrace[0].ok, false)
+	assert.match(ambiguousPreflight.toolTrace[0].summary, /目的地不明确/)
+	assert.deepEqual(ambiguousPreflight.actions, [])
+	assert.ok(ambiguousPreflight.extraKnowledge.includes('【海岸研学路线规划工具 · 目的地需确认】'))
+	assert.ok(ambiguousPreflight.extraKnowledge.includes('没有擅自选择，也没有推荐路线或生成卡片'))
+	assert.ok(ambiguousPreflight.extraKnowledge.includes('不要默认选第一个'))
+	assert.ok(!ambiguousPreflight.extraKnowledge.includes('推荐研学顺序：'))
+
+	const eitherPlan = runner.planIntentTools('去泉州还是厦门一天怎么安排路线', { geoContext: quanGeo })
+	assert.equal(eitherPlan[0].plannerReason, 'AMBIGUOUS_DESTINATION')
+	assert.deepEqual(eitherPlan[0].plannerCandidates, ['泉州', '厦门'])
+	assert.deepEqual(eitherPlan[0].args, {})
+})
+
+test('v4.3 WP28 复审：单纯时间范围海况不被路线劫持，明确路线/清单的优先级保持', async (t) => {
+	await startServer(t)
+	speciesKb.refreshIndex()
+	const toolsOf = (question, options) => runner.planIntentTools(question, options).map((item) => item.tool)
+
+	// “一天/一日”仅描述未来时间范围，必须回到实时海况工具。
+	for (const question of ['平潭未来一天潮汐怎么样', '泉州未来一日潮汐如何', '查一下平潭坛南湾现在天气和退潮时间', '泉州今天的潮汐和风力怎么样']) {
+		const plan = runner.planIntentTools(question)
+		assert.deepEqual(plan.map((item) => item.tool), ['get_coastal_weather_tide'], '时间范围海况不得被误分流：' + question)
+		assert.ok(!plan.some((item) => item.tool === 'plan_coastal_itinerary' || item.tool === 'generate_tide_checklist'))
+	}
+	// 明确规划行程/玩一天的诉求仍只走路线规划。
+	for (const [question, expectedCity] of [['去泉州玩一天怎么安排观海路线', '泉州'], ['泉州一天观海路线怎么安排', '泉州'], ['平潭一日游行程怎么规划', '平潭']]) {
+		const plan = runner.planIntentTools(question)
+		assert.deepEqual(plan.map((item) => item.tool), ['plan_coastal_itinerary'], '明确行程应只走路线工具：' + question)
+		assert.equal(plan[0].args.city, expectedCity)
+	}
+	// 明确装备/安全诉求仍优先于路线与天气。
+	assert.deepEqual(toolsOf('去平潭赶海要带什么装备，注意什么安全？'), ['generate_tide_checklist'])
+	assert.deepEqual(toolsOf('去平潭赶海一天怎么安排路线，要带什么装备？'), ['generate_tide_checklist'])
+})
+
+test('v4.3 WP28 复审：缺定位与单站经 preflight 送入聊天链路，分别固定追问或单站说明', async (t) => {
+	const { db } = await startServer(t)
+	seedLocalSpotsForItinerary(db)
+	speciesKb.refreshIndex()
+
+	for (const question of ['推荐几个顺路的海岸观察点', '附近有什么值得串联打卡的滩涂/湿地']) {
+		const plan = runner.planIntentTools(question)
+		assert.deepEqual(plan.map((item) => item.tool), ['plan_coastal_itinerary'])
+		assert.deepEqual(plan[0].args, {})
+		const missing = await runner.executeTool(plan[0].tool, plan[0].args)
+		assert.equal(missing.ok, false)
+		assert.equal(missing.degraded, true)
+		assert.equal(missing.reason, 'NEEDS_LOCATION')
+		assert.equal(missing.itinerary, null)
+		assert.deepEqual(missing.actions, [])
+		assert.equal(missing.promptText, '')
+		assert.match(missing.summary, /参数校验失败：请至少提供目标城市 city\/place 或当前位置经纬度 lat\/lng/)
+		const preflight = await runner.runAgentPreflight({ userQuestion: question })
+		assert.equal(preflight.toolTrace.length, 1)
+		assert.equal(preflight.toolTrace[0].ok, false)
+		assert.deepEqual(preflight.actions, [])
+		assert.ok(preflight.extraKnowledge.includes('【海岸研学路线规划工具 · 需要补充目的地】'))
+		assert.ok(preflight.extraKnowledge.includes('没有规划路线或生成卡片'))
+		assert.ok(preflight.extraKnowledge.includes('请先简短追问用户想去的沿海城市'))
+		assert.ok(preflight.extraKnowledge.includes('不要猜测或默认用户在某个城市'))
+		assert.ok(!preflight.extraKnowledge.includes('推荐研学顺序：'))
+	}
+
+	// 霞浦仅一处真实站点：成功 partial 的原因码也透传，聊天链路有固定单站结论 + 详细档案，但只允许一张卡片。
+	const plan = runner.planIntentTools('去霞浦一天怎么安排观海路线')
+	const single = await runner.executeTool(plan[0].tool, plan[0].args)
+	assert.equal(single.ok, true)
+	assert.equal(single.partial, true)
+	assert.equal(single.reason, 'SINGLE_STOP_ONLY')
+	assert.deepEqual(single.actions.map((a) => a.id), ['nav:spot_detail:11'])
+	const preflight = await runner.runAgentPreflight({ userQuestion: '去霞浦一天怎么安排观海路线' })
+	assert.equal(preflight.toolTrace.length, 1)
+	assert.equal(preflight.toolTrace[0].ok, true)
+	assert.deepEqual(preflight.actions.map((a) => a.id), ['nav:spot_detail:11'])
+	assert.ok(preflight.extraKnowledge.includes('【海岸研学路线规划工具 · 仅单站】'))
+	assert.ok(preflight.extraKnowledge.includes('不得虚构第二站'))
+	assert.ok(preflight.extraKnowledge.includes('【海岸研学路线规划工具返回 · 目标区域「霞浦」】'))
+	assert.ok(preflight.extraKnowledge.includes('宁德霞浦北岐滩涂湿地'))
+	assert.ok(preflight.extraKnowledge.includes('开放时段（档案原文）'))
+	assert.ok(preflight.extraKnowledge.includes('仅命中 1 站，无站间换乘距离'))
+})
+
+test('v4.3 WP28 复审：GCJ02 输入换算后 origin 数值与 WGS84 标记一致，并保留 inputDatum', async (t) => {
+	const { db } = await startServer(t)
+	seedLocalSpotsForItinerary(db)
+	speciesKb.refreshIndex()
+	const amap = require('../clients/amap')
+	const gcjInput = amap.wgs84ToGcj02(25, 118.65)
+	const parsed = amap.parseGeoCoords(gcjInput.lat, gcjInput.lng, 'GCJ02')
+	assert.equal(parsed.valid, true)
+	assert.equal(parsed.datum, 'GCJ02')
+	const res = await runner.executeTool('plan_coastal_itinerary', { lat: gcjInput.lat, lng: gcjInput.lng, datum: 'GCJ02' })
+	assert.equal(res.ok, true)
+	assert.equal(res.cached, false)
+	assert.equal(res.itinerary.mode, 'nearby')
+	assert.equal(res.itinerary.origin.datum, 'WGS84', 'origin 数值是换算后的 WGS84，不能仍标记 GCJ02')
+	assert.equal(res.itinerary.origin.inputDatum, 'GCJ02', '必须单独保留输入基准供提示词说明')
+	assert.equal(res.itinerary.origin.lat, parsed.wgs84.lat)
+	assert.equal(res.itinerary.origin.lng, parsed.wgs84.lng)
+	assert.notEqual(res.itinerary.origin.lat, gcjInput.lat)
+	assert.notEqual(res.itinerary.origin.lng, gcjInput.lng)
+	assert.deepEqual(res.itinerary.stops.map((s) => s.id), [1, 3, 6])
+	for (const stop of res.itinerary.stops) {
+		assert.equal(stop.distanceFromOriginM, geoLib.haversineDistanceMeters(parsed.wgs84.lat, parsed.wgs84.lng, stop.lat, stop.lng))
+	}
+	assert.equal(res.itinerary.totalDistanceM, 13109)
+	assert.deepEqual(res.actions.map((a) => a.id), ['nav:spot_detail:1', 'nav:spot_detail:3', 'nav:spot_detail:6'])
+	assert.ok(res.promptText.includes(`GCJ02 输入已换算为 WGS84 (${parsed.wgs84.lat}, ${parsed.wgs84.lng})`))
+	assert.ok(res.promptText.includes('按 services/geo.js Haversine 球面直线距离由近到远选取'))
+})
+
+test('v4.3 WP28 补丁：纯目的地二选一问句只走歧义追问，不选城市也不落入联网搜索', async (t) => {
+	await startServer(t)
+	speciesKb.refreshIndex()
+	const quanGeo = { lat: 24.957, lng: 118.674, datum: 'WGS84', label: '泉州洛阳桥附近' }
+	const choiceQuestions = [
+		'泉州和厦门怎么选',
+		'泉州还是厦门怎么选',
+		'泉州和厦门选哪个',
+		'泉州和厦门哪个好',
+		'去泉州还是厦门怎么选',
+		'泉州和厦门该去哪里'
+	]
+
+	for (const question of choiceQuestions) {
+		assert.deepEqual(runner.resolveItineraryDestination(question), { city: '', ambiguous: true, candidates: ['泉州', '厦门'] }, '应保留两个候选而不选边：' + question)
+		const plan = runner.planIntentTools(question, { geoContext: quanGeo })
+		assert.equal(plan.length, 1, '选择问句只能产生一个歧义追问工具计划：' + question)
+		assert.equal(plan[0].tool, 'plan_coastal_itinerary', '不能落入 web_search/天气等其它工具：' + question)
+		assert.deepEqual(plan[0].args, {}, '歧义问句不得带 city 或回退定位坐标：' + question)
+		assert.equal(plan[0].plannerReason, 'AMBIGUOUS_DESTINATION')
+		assert.deepEqual(plan[0].plannerCandidates, ['泉州', '厦门'])
+		assert.equal(plan[0].argsSummary, '待确认目的地：泉州 / 厦门')
+		assert.ok(!plan.some((item) => ['web_search', 'get_coastal_weather_tide', 'generate_tide_checklist', 'search_nearby_spots'].includes(item.tool)))
+
+		// 完整 preflight：走本地歧义追问，零联网、零路线卡片，固定说明进入 extraKnowledge。
+		const preflight = await runner.runAgentPreflight({ userQuestion: question, geoContext: quanGeo })
+		assert.equal(preflight.usedWeb, false, '歧义选择不得触发联网搜索：' + question)
+		assert.deepEqual(preflight.sources, [])
+		assert.deepEqual(preflight.extraRefs, [])
+		assert.equal(preflight.toolTrace.length, 1)
+		assert.equal(preflight.toolTrace[0].tool, 'plan_coastal_itinerary')
+		assert.equal(preflight.toolTrace[0].ok, false)
+		assert.equal(preflight.toolTrace[0].argsSummary, '待确认目的地：泉州 / 厦门')
+		assert.match(preflight.toolTrace[0].summary, /^目的地不明确：可选 泉州 \/ 厦门。请先确认只想规划哪一个沿海目的地。$/)
+		assert.deepEqual(preflight.actions, [], '不得给任一城市或定位生成路线卡片：' + question)
+		assert.ok(preflight.extraKnowledge.includes('【海岸研学路线规划工具 · 目的地需确认】'))
+		assert.ok(preflight.extraKnowledge.includes('没有擅自选择，也没有推荐路线或生成卡片'))
+		assert.ok(preflight.extraKnowledge.includes('请先请用户明确只想规划哪一个目的地'))
+		assert.ok(preflight.extraKnowledge.includes('不要默认选第一个'))
+		assert.ok(!preflight.extraKnowledge.includes('推荐研学顺序：'))
+	}
+
+	// 对照：明确单目的地路线、带路线词的双目的地、纯时间范围海况的原路由不被新规则破坏。
+	assert.deepEqual(runner.planIntentTools('去泉州一天怎么安排观海路线').map((item) => [item.tool, item.args]), [['plan_coastal_itinerary', { city: '泉州' }]])
+	assert.deepEqual(runner.planIntentTools('泉州和厦门怎么选路线').map((item) => [item.tool, item.plannerReason]), [['plan_coastal_itinerary', 'AMBIGUOUS_DESTINATION']])
+	assert.deepEqual(runner.planIntentTools('平潭未来一天潮汐怎么样').map((item) => item.tool), ['get_coastal_weather_tide'])
 })
