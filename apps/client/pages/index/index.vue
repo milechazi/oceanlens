@@ -724,6 +724,8 @@
 			},
 			async switchTab(key) {
 				if (this.tab === key) return
+				// 频道切换不应等待综合推荐首屏的无关请求，否则新列表可能停在透明首帧
+				this.releaseFeedReveal()
 				playFeedback('ripple')
 				this.tab = key
 				this.page = 1
