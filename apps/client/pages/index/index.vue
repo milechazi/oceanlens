@@ -456,7 +456,6 @@
 			this._channelInkTimer = null
 			this._feedRevealObserver = null
 			this._feedRevealFallbackTimer = null
-			this._feedRevealLayoutReady = false
 		},
 		onReady() {
 			// 频道下划线依赖真实布局宽度；字体加载完成后补测一次
@@ -465,20 +464,8 @@
 		onLoad() {
 			const detected = detectStatusBarHeight()
 			if (detected > 0) this.statusBarHeight = detected
-			// 首屏头部/附近推荐/群系加载期间瀑布流会被推下：等这一帧布局稳定后再观察是否入视口
-			let pendingLayoutTasks = 2
-			const markFeedLayoutReady = () => {
-				pendingLayoutTasks -= 1
-				if (pendingLayoutTasks > 0) return
-				this._feedRevealLayoutReady = true
-				if (this.feedRevealPending && this.feed.length) this.scheduleFeedRevealObserver()
-			}
-			Promise.resolve(this.loadStatic()).then(markFeedLayoutReady, markFeedLayoutReady)
-			let contextTask = null
-			try {
-				contextTask = this.locationStore.ensureContext()
-			} catch (e) {}
-			Promise.resolve(contextTask).then(markFeedLayoutReady, markFeedLayoutReady)
+			// 头部独立加载，附近推荐由 onShow 刷新，列表显示只取决于实际位置。
+			this.loadStatic()
 			this.reloadFeed()
 		},
 		onShow() {
@@ -497,18 +484,21 @@
 				clearTimeout(this._channelInkTimer)
 				this._channelInkTimer = null
 			}
-			if (this._feedRevealFallbackTimer) {
-				clearTimeout(this._feedRevealFallbackTimer)
-				this._feedRevealFallbackTimer = null
-			}
-			this.disconnectFeedRevealObserver()
+			this.releaseFeedReveal()
 			stop()
 		},
 
 		onPullDownRefresh() {
 			this.pullRefresh()
 		},
+		onPageScroll() {
+			// 部分 WebView 的交叉观察回调可能缺失，滚动时复查，首批显示后停止测量。
+			if (this.feedRevealPending && this._feedRevealObserver && !this._feedRevealFallbackTimer) {
+				this.measureFeedReveal(this._feedRevealObserver)
+			}
+		},
 		onReachBottom() {
+			this.releaseFeedReveal()
 			this.loadMore()
 		},
 		methods: {
@@ -571,27 +561,35 @@
 				if (!this.feedRevealPending) return
 				this.feedRevealPending = false
 				this.disconnectFeedRevealObserver()
+			},
+			disconnectFeedRevealObserver() {
 				if (this._feedRevealFallbackTimer) {
 					clearTimeout(this._feedRevealFallbackTimer)
 					this._feedRevealFallbackTimer = null
 				}
-			},
-			disconnectFeedRevealObserver() {
 				if (this._feedRevealObserver) {
 					try { this._feedRevealObserver.disconnect() } catch (e) {}
 					this._feedRevealObserver = null
 				}
 			},
+			measureFeedReveal(observer) {
+				try {
+					const { windowHeight } = uni.getSystemInfoSync()
+					this._feedRevealFallbackTimer = setTimeout(() => this.releaseFeedReveal(), 350)
+					uni.createSelectorQuery().in(this).select('.waterfall').boundingClientRect((rect) => {
+						if (observer !== this._feedRevealObserver) return
+						clearTimeout(this._feedRevealFallbackTimer)
+						this._feedRevealFallbackTimer = null
+						// 只有确认列表还在屏幕下方时才暂停首批动画。
+						if (rect && windowHeight > 0 && rect.top >= windowHeight) return
+						this.releaseFeedReveal()
+					}).exec()
+				} catch (e) {
+					this.releaseFeedReveal()
+				}
+			},
 			scheduleFeedRevealObserver() {
 				if (!this.feedRevealPending) return
-				if (!this._feedRevealFallbackTimer) {
-					// 极端端不支持视口观察器时的兜底，不让首批卡片长期停在透明态
-					this._feedRevealFallbackTimer = setTimeout(() => {
-						this._feedRevealFallbackTimer = null
-						this.releaseFeedReveal()
-					}, 9000)
-				}
-				if (!this._feedRevealLayoutReady) return
 				this.$nextTick(() => {
 					if (!this.feedRevealPending) return
 					this.disconnectFeedRevealObserver()
@@ -599,11 +597,12 @@
 						const observer = uni.createIntersectionObserver(this)
 						this._feedRevealObserver = observer
 						observer.relativeToViewport().observe('.waterfall', (res) => {
-							if (!this.feedRevealPending || !res) return
+							if (observer !== this._feedRevealObserver || !res) return
 							const ratio = Number(res.intersectionRatio) || 0
 							const visibleHeight = res.intersectionRect ? Number(res.intersectionRect.height) || 0 : 0
 							if (ratio > 0 || visibleHeight > 0) this.releaseFeedReveal()
 						})
+						if (observer === this._feedRevealObserver) this.measureFeedReveal(observer)
 					} catch (e) {
 						// 不支持视口观察器的端直接放行，功能降级但不能隐藏内容
 						this.releaseFeedReveal()
