@@ -17,7 +17,7 @@ const appTools = require('./app-tools')
 const MAX_TOOL_ROUNDS = 4
 const MAX_TOOLS_PER_ROUND = 3
 
-/** 暴露给原生 Function Calling 模型与管理端文档的 7 个标准工具契约 */
+/** 暴露给原生 Function Calling 模型与管理端文档的 8 个标准工具契约 */
 const TOOL_DEFINITIONS = Object.freeze([
 	{
 		type: 'function',
@@ -63,6 +63,25 @@ const TOOL_DEFINITIONS = Object.freeze([
 					lng: { type: 'number', description: '可选 WGS84/GCJ02 经度（与 lat 成对提供）', minimum: -180, maximum: 180 }
 				},
 				required: ['place'],
+				additionalProperties: false
+			}
+		}
+	},
+	{
+		type: 'function',
+		function: {
+			name: 'plan_coastal_itinerary',
+			description: '海岸研学路线规划：按目标城市/区域或当前位置经纬度，从本地开放的 12 处海岸观察点真实档案筛选并规划 2–3 站顺路串联路线，返回建议顺序、开放时段、生境特色、潮汐安全提示、Haversine 站间距离及按顺序的 spot_detail 快捷跳转卡片',
+			parameters: {
+				type: 'object',
+				properties: {
+					city: { type: 'string', description: '目标沿海城市或区域，如：泉州、厦门、平潭、霞浦；与 place 为别名二选一；与 lat/lng 至少提供一组', minLength: 1, maxLength: 40 },
+					place: { type: 'string', description: 'city 的别名，如：泉州市、平潭；请勿与 city 同时提供不同值', minLength: 1, maxLength: 40 },
+					lat: { type: 'number', description: '当前位置纬度（与 lng 成对提供），范围 -90–90，拒绝 (0,0)', minimum: -90, maximum: 90 },
+					lng: { type: 'number', description: '当前位置经度（与 lat 成对提供），范围 -180–180，拒绝 (0,0)', minimum: -180, maximum: 180 },
+					datum: { type: 'string', enum: ['WGS84', 'GCJ02'], default: 'WGS84', description: '当前位置坐标基准，默认 WGS84；GCJ02 会换算为 WGS84 后再计算距离' },
+					limit: { type: 'integer', enum: [2, 3], default: 3, description: '期望精选的串联站数，仅支持 2 或 3，默认 3；本地仅命中 1 站时如实返回单站' }
+				},
 				additionalProperties: false
 			}
 		}
@@ -131,6 +150,7 @@ const TOOL_LABELS = Object.freeze({
 	search_species_kb: '检索海洋图鉴与讲解词库',
 	compare_species: '双物种科学对比',
 	generate_tide_checklist: '生成赶海安全与装备清单',
+	plan_coastal_itinerary: '规划海岸研学串联路线',
 	get_coastal_weather_tide: '调取实时海况与海洋潮汐',
 	search_nearby_spots: '检索高德周边海岸地标',
 	web_search: '联网检索权威公开资料',
@@ -203,6 +223,31 @@ async function executeTool(toolName, rawArgs = {}, { geoContext = null, signal }
 				actions: res.actions || [],
 				checklist: res.checklist || null,
 				riskLevel: res.riskLevel || null
+			}
+		}
+
+		if (toolName === 'plan_coastal_itinerary') {
+			const merged = Object.assign({}, args)
+			const hasOwnTarget = Boolean((typeof merged.city === 'string' && merged.city.trim()) || (typeof merged.place === 'string' && merged.place.trim()))
+			const hasOwnCoords = merged.lat !== undefined || merged.lng !== undefined
+			if (!hasOwnTarget && !hasOwnCoords && geoContext && Number.isFinite(Number(geoContext.lat)) && Number.isFinite(Number(geoContext.lng))) {
+				merged.lat = Number(geoContext.lat)
+				merged.lng = Number(geoContext.lng)
+				merged.datum = String(geoContext.datum || 'WGS84').trim().toUpperCase() === 'GCJ02' ? 'GCJ02' : 'WGS84'
+			}
+			const res = await appTools.planCoastalItinerary(merged)
+			return {
+				ok: Boolean(res.ok),
+				cached: Boolean(res.cached),
+				degraded: Boolean(res.degraded),
+				partial: Boolean(res.partial),
+				durationMs: Date.now() - startedAt,
+				summary: res.summary || '',
+				promptText: res.promptText || '',
+				refs: [],
+				sources: [],
+				actions: res.actions || [],
+				itinerary: res.itinerary || null
 			}
 		}
 
@@ -367,6 +412,18 @@ function extractChecklistPlace(question) {
 	return ''
 }
 
+/** 从路线规划问句中提取本地观察点覆盖的沿海城市/区域提示词（仅作为 city 参数候选）。 */
+function extractItineraryCity(question) {
+	const q = String(question || '').replace(/\s+/g, '')
+	const hints = ['泉州', '厦门', '平潭', '霞浦', '福州', '宁德', '漳州', '莆田', '晋江', '石狮', '惠安', '东山']
+	const hinted = hints.find((city) => q.includes(city))
+	if (hinted) return hinted
+	// 未命中本地城市提示词时保留“去<地名>…”的原始候选，交工具按真实观察点库校验；查无此地则优雅降级。
+	const hit = q.match(/(?:去|到|前往|想去)([\u4e00-\u9fa5]{2,12}?)(?=一天|一日|半日|周末|怎么|如何|附近|周边|玩|旅游|观海|看海|研学|的路线|路线|行程)/)
+	const candidate = hit ? hit[1] : ''
+	return ['海边', '附近', '周边', '这里', '本地', '那里'].includes(candidate) ? '' : candidate
+}
+
 /**
  * 智能工具意图规划器：零额外 LLM 往返延迟，根据本轮提问决定是否并行调取工具。
  * 故意克制：
@@ -379,7 +436,7 @@ function planIntentTools(userQuestion, { mentionedSpecies = [], geoContext = nul
 
 	// Q9/Q10 防幻觉：虚构商业票务与库外虚构物种一律零工具触发，交由边界守门规则直接拒答。
 	const looksLikeFictionalBait = /沙漠骆驼蟹|蓝光飞鱼|外星|火星鱼/.test(q)
-	if (/游乐园|海底隧道|门票多少钱|帮我订|买票|订票|学生票/.test(q) || looksLikeFictionalBait) {
+	if (/游乐园|海底(?:观光)?隧道|观光隧道|门票多少钱|帮我订|买票|订票|学生票/.test(q) || looksLikeFictionalBait) {
 		return []
 	}
 
@@ -409,6 +466,12 @@ function planIntentTools(userQuestion, { mentionedSpecies = [], geoContext = nul
 	const mentionedPlace = appTools.QUICK_COASTAL_PLACES.find((p) => p.kw.some((k) => q.includes(k)))
 	const asksSeaWeather = /天气|潮汐|退潮|涨潮|干潮|满潮|赶海|海况|风力|气温|适合去|几点去|路线/.test(q)
 	const asksTideChecklist = /赶海|赶潮|下滩|挖蛤|拾贝|捡贝壳/.test(q) && /带什么|带啥|要带|装备|清单|准备什么|准备啥|注意事项|注意什么|注意哪些|安全|穿什么|穿啥|防护/.test(q)
+	const itineraryCity = extractItineraryCity(q) || (mentionedPlace ? extractItineraryCity(mentionedPlace.name) : '')
+	const asksItinerary = /路线|行程|一日游|一天|一日|半日|怎么安排|如何安排|怎么规划|如何规划|怎么逛|怎么玩|串联|顺路|研学|打卡/.test(q) &&
+		Boolean(mentionedPlace || itineraryCity || /观海|海岸|海边|沿海|观察点|滩涂|湿地|红树林|礁石|潮间带|海岛/.test(q))
+	// 优先级与互斥：带装备/安全诉求的赶海问句优先走赶海清单；纯路线/串联诉求才走路线规划，
+	// 并压过通用海况天气与周边搜索，避免一次提问重复触发多个地理工具。
+	const itineraryActive = asksItinerary && !asksTideChecklist
 	if (asksTideChecklist) {
 		let checklistArgs = null
 		if (mentionedPlace) {
@@ -437,6 +500,19 @@ function planIntentTools(userQuestion, { mentionedSpecies = [], geoContext = nul
 				argsSummary: checklistArgs.place || '当前定位'
 			})
 		}
+	} else if (itineraryActive) {
+		const itineraryArgs = {}
+		if (itineraryCity) itineraryArgs.city = itineraryCity
+		else if (geoContext && Number.isFinite(Number(geoContext.lat)) && Number.isFinite(Number(geoContext.lng))) {
+			itineraryArgs.lat = Number(geoContext.lat)
+			itineraryArgs.lng = Number(geoContext.lng)
+			itineraryArgs.datum = String(geoContext.datum || 'WGS84').trim().toUpperCase() === 'GCJ02' ? 'GCJ02' : 'WGS84'
+		}
+		plan.push({
+			tool: 'plan_coastal_itinerary',
+			args: itineraryArgs,
+			argsSummary: itineraryCity || (itineraryArgs.lat !== undefined ? String(geoContext.label || '当前位置').trim() || '当前位置' : '待确认位置')
+		})
 	} else if (mentionedPlace && asksSeaWeather) {
 		plan.push({
 			tool: 'get_coastal_weather_tide',
@@ -464,7 +540,7 @@ function planIntentTools(userQuestion, { mentionedSpecies = [], geoContext = nul
 	}
 
 	// 3. 明确搜周边海滩/湿地/海洋馆/打卡点
-	if (/附近.*(海滩|湿地|海洋馆|礁石|渔港|观察点|打卡点)|周边.*(海滩|湿地|观察点|去哪)|推荐.*(海滩|湿地|赶海点)/.test(q)) {
+	if (!asksTideChecklist && !itineraryActive && /附近.*(海滩|湿地|海洋馆|礁石|渔港|观察点|打卡点)|周边.*(海滩|湿地|观察点|去哪)|推荐.*(海滩|湿地|赶海点)/.test(q)) {
 		const region = mentionedPlace ? mentionedPlace.kw[0] : ''
 		plan.push({
 			tool: 'search_nearby_spots',
@@ -702,6 +778,7 @@ module.exports = {
 	AGENT_TOOL_SYSTEM_GUARD,
 	executeTool,
 	extractChecklistPlace,
+	extractItineraryCity,
 	planIntentTools,
 	runAgentPreflight,
 	runNativeToolLoop

@@ -11,6 +11,7 @@ const ecoScene = require('../eco-scene')
 const amap = require('../../clients/amap')
 const spotsRepo = require('../../repositories/spots')
 const articlesRepo = require('../../repositories/articles')
+const geoLib = require('../geo')
 const { validatePublicHttpsUrlSyntax } = require('./web-tools')
 
 /** 客户端允许由 AI 推荐跳转的严格内部路由白名单（对齐前端 config/routes.js） */
@@ -877,6 +878,285 @@ async function generateTideChecklist(input = {}) {
 	}
 }
 
+/* ==================== v4.3 内部工具 6：海岸研学路线规划（WP28） ==================== */
+
+const ITINERARY_NEARBY_RADIUS_M = 50000
+
+function itineraryArgsError(summary, reason = 'INVALID_ARGS') {
+	return { ok: false, degraded: true, partial: false, reason, summary, promptText: '', actions: [], itinerary: null }
+}
+
+function formatItineraryDistance(distanceM) {
+	const meters = Math.max(0, Math.round(Number(distanceM) || 0))
+	return meters < 1000 ? `${meters} m` : `${(meters / 1000).toFixed(1)} km`
+}
+
+/** 归一化城市/区域别名：去空白、引号与行政后缀，仅用于本地观察点 district/name/address/category 精确包含匹配。 */
+function normalizeItineraryRegion(raw) {
+	return String(raw || '')
+		.trim()
+		.replace(/[「」『』“”"'《》【】\s]/g, '')
+		.replace(/(?:特别行政区|自治州|自治县|自治旗|自治区|综合实验区|新区|市|县|区)/g, '')
+		.toLowerCase()
+}
+
+function spotMatchesItineraryRegion(spot, regionKey) {
+	if (!regionKey) return false
+	return [spot.district, spot.name, spot.address, spot.category]
+		.some((value) => normalizeItineraryRegion(value).includes(regionKey))
+}
+
+function byOfficialSpotOrder(a, b) {
+	return (Number(a.sortOrder) || 0) - (Number(b.sortOrder) || 0) || Number(a.id) - Number(b.id)
+}
+
+function isValidSpotCoordinates(spot) {
+	const lat = Number(spot.lat)
+	const lng = Number(spot.lng)
+	return Number.isFinite(lat) && Number.isFinite(lng) && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180
+}
+
+/**
+ * 内部工具 6（plan_coastal_itinerary）：纯本地、零外网请求的海岸研学路线规划。
+ * - city/place：从本地开放观察点按真实 district/name/address/category 筛选，以运营首推站为首站，再用 Haversine 就近串联；
+ * - lat/lng：严格解析坐标后，以当前位置为起点按 Haversine 直线距离由近到远选取 2–3 站；
+ * - 开放时段、生境特色、潮汐安全提示全部来自 coastal_spots 真实记录；缺字段如实说明，城市无结果明确告知不编造。
+ */
+async function planCoastalItinerary(input = {}) {
+	if (!input || typeof input !== 'object' || Array.isArray(input)) {
+		return itineraryArgsError('参数校验失败：请传入包含 city/place 或 lat/lng 的对象')
+	}
+	const allowedKeys = ['city', 'place', 'lat', 'lng', 'datum', 'limit']
+	const unknownKeys = Object.keys(input).filter((key) => !allowedKeys.includes(key))
+	if (unknownKeys.length) return itineraryArgsError(`参数校验失败：plan_coastal_itinerary 不支持参数 ${unknownKeys.join('、')}`)
+
+	for (const key of ['city', 'place']) {
+		const value = input[key]
+		if (value !== undefined && value !== null && typeof value !== 'string') return itineraryArgsError(`参数校验失败：${key} 须为城市或区域名称字符串`)
+	}
+	const cityValue = typeof input.city === 'string' ? input.city.trim() : ''
+	const placeValue = typeof input.place === 'string' ? input.place.trim() : ''
+	if (cityValue && placeValue && cityValue !== placeValue) return itineraryArgsError('参数校验失败：city 与 place 为同一含义的别名，请只提供一个')
+	const cityText = cityValue || placeValue
+	if (Array.from(cityText).length > 40) return itineraryArgsError('参数校验失败：城市/地名最长 40 字')
+	if (cityText && !normalizeItineraryRegion(cityText)) return itineraryArgsError('参数校验失败：城市/地名去除行政后缀后不能为空')
+
+	let datum = 'WGS84'
+	if (input.datum !== undefined && input.datum !== null && input.datum !== '') {
+		if (typeof input.datum !== 'string') return itineraryArgsError('参数校验失败：datum 仅支持 WGS84 或 GCJ02')
+		const normalized = amap.normalizeDatum(input.datum)
+		if (!normalized) return itineraryArgsError('参数校验失败：datum 仅支持 WGS84 或 GCJ02')
+		datum = normalized
+	}
+	const hasLat = input.lat !== undefined && input.lat !== null && input.lat !== ''
+	const hasLng = input.lng !== undefined && input.lng !== null && input.lng !== ''
+	if (hasLat !== hasLng) return itineraryArgsError('参数校验失败：lat 与 lng 必须成对提供')
+	let origin = null
+	let requestedDatum = datum
+	if (hasLat) {
+		const parsed = amap.parseGeoCoords(input.lat, input.lng, datum)
+		if (!parsed.valid) {
+			const first = parsed.errors[0] || { message: '经纬度不合法' }
+			return itineraryArgsError(`参数校验失败：${first.message}`)
+		}
+		origin = { datum: parsed.datum, lat: parsed.wgs84.lat, lng: parsed.wgs84.lng }
+		requestedDatum = parsed.datum
+	}
+
+	let limit = 3
+	if (input.limit !== undefined && input.limit !== null) {
+		if (typeof input.limit !== 'number' || !Number.isInteger(input.limit) || input.limit < 2 || input.limit > 3) {
+			return itineraryArgsError('参数校验失败：limit 须为 2 或 3 的整数')
+		}
+		limit = input.limit
+	}
+	if (!cityText && !origin) return itineraryArgsError('参数校验失败：请至少提供目标城市 city/place 或当前位置经纬度 lat/lng')
+
+	let spotsResult
+	try {
+		spotsResult = spotsRepo.listSpots({ onlyOnline: true, page: 1, pageSize: 100 })
+	} catch (error) {
+		return itineraryArgsError('本地观察点库暂不可用，无法规划路线，请稍后重试', 'SPOT_STORE_UNAVAILABLE')
+	}
+	const onlineSpots = ((spotsResult && Array.isArray(spotsResult.list)) ? spotsResult.list : [])
+		.filter((spot) => spot && Number.isInteger(Number(spot.id)) && Number(spot.id) > 0 && String(spot.name || '').trim() && isValidSpotCoordinates(spot))
+		.map((spot) => Object.assign({}, spot, { id: Number(spot.id), lat: Number(spot.lat), lng: Number(spot.lng), sortOrder: Number(spot.sortOrder) || 0 }))
+	if (!onlineSpots.length) {
+		return itineraryArgsError('本地观察点库暂未导入开放记录，无法规划路线；请先执行数据库种子导入后再试，不会凭空编造观察点', 'NO_SPOT_DATA')
+	}
+
+	const mode = cityText ? 'city' : 'nearby'
+	let matchedCount = 0
+	let ordered = []
+	let nearbyNoRadiusHit = false
+	if (mode === 'city') {
+		const regionKey = normalizeItineraryRegion(cityText)
+		const matched = onlineSpots.filter((spot) => spotMatchesItineraryRegion(spot, regionKey))
+		matchedCount = matched.length
+		if (!matched.length) {
+			return itineraryArgsError(`本地开放观察点库暂未收录「${cityText}」的可用记录，无法规划该地路线；请更换沿海城市/区域或提供当前位置坐标，不会编造不存在的观察点或开放时段`, 'CITY_NOT_FOUND')
+		}
+		if (origin) {
+			ordered = matched
+				.map((spot) => ({ spot, originM: geoLib.haversineDistanceMeters(origin.lat, origin.lng, spot.lat, spot.lng) }))
+				.sort((a, b) => a.originM - b.originM || byOfficialSpotOrder(a.spot, b.spot))
+				.slice(0, limit)
+				.map((item) => Object.assign({}, item.spot, { distanceFromOriginM: item.originM }))
+		} else {
+			const remaining = matched.slice().sort(byOfficialSpotOrder)
+			ordered.push(Object.assign({}, remaining.shift()))
+			while (ordered.length < limit && remaining.length) {
+				const current = ordered[ordered.length - 1]
+				let bestIndex = 0
+				let bestDistance = Infinity
+				for (let i = 0; i < remaining.length; i += 1) {
+					const candidateDistance = geoLib.haversineDistanceMeters(current.lat, current.lng, remaining[i].lat, remaining[i].lng)
+					if (candidateDistance < bestDistance) {
+						bestDistance = candidateDistance
+						bestIndex = i
+					}
+				}
+				ordered.push(Object.assign({}, remaining.splice(bestIndex, 1)[0]))
+			}
+		}
+	} else {
+		// “附近”只串联当前位置 50 km 邻近范围内的真实观察点，避免把跨城数百公里的站点硬拼成一日路线。
+		const nearbyRanked = onlineSpots
+			.map((spot) => ({ spot, originM: geoLib.haversineDistanceMeters(origin.lat, origin.lng, spot.lat, spot.lng) }))
+			.sort((a, b) => a.originM - b.originM || byOfficialSpotOrder(a.spot, b.spot))
+		const withinRadius = nearbyRanked.filter((item) => item.originM <= ITINERARY_NEARBY_RADIUS_M)
+		matchedCount = withinRadius.length
+		nearbyNoRadiusHit = withinRadius.length === 0
+		ordered = (withinRadius.length ? withinRadius : nearbyRanked.slice(0, 1))
+			.slice(0, limit)
+			.map((item) => Object.assign({}, item.spot, { distanceFromOriginM: item.originM }))
+	}
+
+	const legs = []
+	let totalDistanceM = 0
+	for (let i = 1; i < ordered.length; i += 1) {
+		const from = ordered[i - 1]
+		const to = ordered[i]
+		const distanceM = geoLib.haversineDistanceMeters(from.lat, from.lng, to.lat, to.lng)
+		totalDistanceM += distanceM
+		legs.push({
+			fromOrder: i,
+			fromId: from.id,
+			fromName: from.name,
+			toOrder: i + 1,
+			toId: to.id,
+			toName: to.name,
+			distanceM,
+			distanceText: formatItineraryDistance(distanceM)
+		})
+	}
+	const slotLabels = ordered.length === 1
+		? ['单站深度研学']
+		: (ordered.length === 2 ? ['上午首站', '午后第二站'] : ['上午首站', '午间转场后第二站', '傍晚前收尾站'])
+	const stops = ordered.map((spot, index) => {
+		const previousLeg = index > 0 ? legs[index - 1] : null
+		const hasOriginDistance = Number.isFinite(spot.distanceFromOriginM)
+		return {
+			order: index + 1,
+			suggestedSlot: slotLabels[index],
+			id: spot.id,
+			name: String(spot.name || '').trim(),
+			category: String(spot.category || '').trim() || '海岸生态观察点',
+			district: String(spot.district || '').trim() || '资料暂缺',
+			address: String(spot.address || '').trim() || '地址以现场导航为准',
+			lat: spot.lat,
+			lng: spot.lng,
+			openTime: String(spot.openTime || '').trim() || '档案未提供开放时段，请以现场公告为准',
+			habitatHighlight: String(spot.summary || spot.description || '').trim() || '本地档案暂未提供更多生境介绍',
+			tideTip: String(spot.tideTip || '').trim() || '档案未提供该点潮汐细则；抵达前请查询当地潮汐与天气并遵守现场安全指引',
+			distanceFromOriginM: hasOriginDistance ? spot.distanceFromOriginM : null,
+			distanceFromOriginText: hasOriginDistance ? formatItineraryDistance(spot.distanceFromOriginM) : null,
+			distanceFromPreviousM: previousLeg ? previousLeg.distanceM : null,
+			distanceFromPreviousText: previousLeg ? previousLeg.distanceText : null
+		}
+	})
+	const routeNames = stops.map((stop) => stop.name).join(' → ')
+	const regionLabel = mode === 'city' ? `目标区域「${cityText}」` : '当前位置周边'
+	const sourceLine = mode === 'city'
+		? `- 数据来源：本地 coastal_spots 中匹配到 ${matchedCount} 处开放观察点，精选 ${stops.length} 站；名称、坐标、开放时段、生境特色与潮汐提示均取自数据库真实记录。`
+		: (nearbyNoRadiusHit
+			? `- 数据来源：当前位置 50 km 内未命中本地开放观察点，仅如实给出全库距离最近的一处（${stops[0].name}，直线 ${stops[0].distanceFromOriginText}）供评估路程，不建议强行拼成多站一日游。`
+			: `- 数据来源：当前位置 50 km 邻近范围内按 Haversine 直线距离命中 ${matchedCount} 处开放观察点，精选 ${stops.length} 站；名称、坐标、开放时段、生境特色与潮汐提示均取自数据库真实记录。`)
+	const lines = [
+		`【海岸研学路线规划工具返回 · ${regionLabel}】（纯本地观察点真实档案，零外部请求）`,
+		sourceLine
+	]
+	if (origin) {
+		lines.push(`- 规划起点：${requestedDatum} 输入已换算为 WGS84 (${origin.lat}, ${origin.lng})，按 services/geo.js Haversine 球面直线距离由近到远选取。`)
+	} else {
+		lines.push('- 规划方式：按目标区域筛选后，以本地运营首推站为首站，其后每站按 Haversine 球面直线距离选择最近的下一站。')
+	}
+	if (stops.length === 1) {
+		lines.push(`- 范围提示：${nearbyNoRadiusHit ? '当前位置 50 km 内没有本地开放观察点，仅保留最近一处作参考' : (mode === 'city' ? '本地当前仅命中 1 处匹配的开放观察点' : '当前位置 50 km 邻近范围内仅命中这一处开放观察点')}，无法组成 2 站以上串联路线；以下只推荐这一处真实单站深度研学，绝不虚构第二站。`)
+	} else {
+		lines.push(`- 路线概览：${routeNames}；站间直线距离合计 ${formatItineraryDistance(totalDistanceM)}。`)
+	}
+	lines.push('', '推荐研学顺序：')
+	for (const stop of stops) {
+		lines.push(`第${stop.order}站｜${stop.name}（${stop.category} · ${stop.district}）`)
+		lines.push(`  地址：${stop.address}`)
+		lines.push(`  开放时段（档案原文）：${stop.openTime}`)
+		lines.push(`  生境特色：${stop.habitatHighlight}`)
+		lines.push(`  潮汐与安全提示（档案原文）：${stop.tideTip}`)
+		lines.push(`  建议时段标签：${stop.suggestedSlot}`)
+		if (stop.order === 1) {
+			lines.push(stop.distanceFromOriginText !== null ? `  距离当前位置：${stop.distanceFromOriginText}（Haversine 直线距离）` : '  距上一站：路线起点，无前序站间距离。')
+		} else {
+			lines.push(`  距上一站：${stop.distanceFromPreviousText}（自第${stop.order - 1}站「${stops[stop.order - 2].name}」出发的 Haversine 直线距离）`)
+			if (stop.distanceFromOriginText !== null) lines.push(`  距离当前位置：${stop.distanceFromOriginText}（Haversine 直线距离）`)
+		}
+		lines.push('')
+	}
+	if (legs.length) {
+		lines.push('站间距离明细（球面直线距离，不是驾车/步行导航耗时）：')
+		for (const leg of legs) lines.push(`- 第${leg.fromOrder}站「${leg.fromName}」→ 第${leg.toOrder}站「${leg.toName}」：${leg.distanceText}`)
+	} else {
+		lines.push('站间距离明细：仅命中 1 站，无站间换乘距离。')
+	}
+	lines.push(
+		'',
+		`【回答要求】请只依据以上真实站点、开放时段原文、生境特色、潮汐安全提示与站间直线距离组织一日/半日串联建议，明确建议顺序并提醒实际出发前核实当地实时天气、潮汐与官方开放公告；站间距离是 Haversine 直线估算，不得编造成驾车耗时、门票、票价或库外景点。若仅1站，必须如实说明是筛选范围内仅命中这一处、推荐单站深度研学，不得补造第二站。最后提醒用户按第1→${stops.length}站顺序点击下方 spot_detail 卡片查看详情与打卡。`
+	)
+	const rawActions = stops.map((stop) => ({
+		type: 'app_navigate',
+		routeKey: 'spot_detail',
+		id: stop.id,
+		label: `第${stop.order}站 · ${stop.name}`,
+		desc: `${stop.category} · ${stop.district}`
+	}))
+	const summary = stops.length === 1
+		? (nearbyNoRadiusHit
+			? `当前位置周边 · 50 km内未命中本地观察点，仅提供最近一处「${stops[0].name}」（直线 ${stops[0].distanceFromOriginText}，请先评估路程）`
+			: `${mode === 'city' ? cityText : '当前位置周边'} · 仅命中1站：${stops[0].name}（建议单站深度研学）`)
+		: `${mode === 'city' ? cityText + ' · ' : '当前位置周边 · '}${stops.length}站顺路研学路线：${routeNames}（站间直线合计 ${formatItineraryDistance(totalDistanceM)}）`
+	return {
+		ok: true,
+		cached: false,
+		degraded: false,
+		partial: stops.length < 2,
+		reason: stops.length < 2 ? 'SINGLE_STOP_ONLY' : '',
+		summary,
+		promptText: lines.join('\n'),
+		actions: dedupeActions(rawActions, stops.length),
+		itinerary: {
+			mode,
+			region: mode === 'city' ? cityText : '',
+			origin: origin ? { datum: origin.datum, lat: origin.lat, lng: origin.lng } : null,
+			matchedCount,
+			requestedStops: limit,
+			stops,
+			legs,
+			totalDistanceM,
+			totalDistanceText: formatItineraryDistance(totalDistanceM)
+		}
+	}
+}
+
 /**
  * 内部工具 3：搜索周边海滩/湿地/观察点 POI
  */
@@ -982,6 +1262,8 @@ module.exports = {
 	extractComparisonPair,
 	compareSpecies,
 	generateTideChecklist,
+	normalizeItineraryRegion,
+	planCoastalItinerary,
 	searchNearbyCoastalSpots,
 	detectDirectAppActions,
 	listSpotNames
