@@ -1156,3 +1156,51 @@ test('v4.3 WP28 复审：GCJ02 输入换算后 origin 数值与 WGS84 标记一�
 	assert.ok(res.promptText.includes(`GCJ02 输入已换算为 WGS84 (${parsed.wgs84.lat}, ${parsed.wgs84.lng})`))
 	assert.ok(res.promptText.includes('按 services/geo.js Haversine 球面直线距离由近到远选取'))
 })
+
+test('v4.3 WP28 补丁：纯目的地二选一问句只走歧义追问，不选城市也不落入联网搜索', async (t) => {
+	await startServer(t)
+	speciesKb.refreshIndex()
+	const quanGeo = { lat: 24.957, lng: 118.674, datum: 'WGS84', label: '泉州洛阳桥附近' }
+	const choiceQuestions = [
+		'泉州和厦门怎么选',
+		'泉州还是厦门怎么选',
+		'泉州和厦门选哪个',
+		'泉州和厦门哪个好',
+		'去泉州还是厦门怎么选',
+		'泉州和厦门该去哪里'
+	]
+
+	for (const question of choiceQuestions) {
+		assert.deepEqual(runner.resolveItineraryDestination(question), { city: '', ambiguous: true, candidates: ['泉州', '厦门'] }, '应保留两个候选而不选边：' + question)
+		const plan = runner.planIntentTools(question, { geoContext: quanGeo })
+		assert.equal(plan.length, 1, '选择问句只能产生一个歧义追问工具计划：' + question)
+		assert.equal(plan[0].tool, 'plan_coastal_itinerary', '不能落入 web_search/天气等其它工具：' + question)
+		assert.deepEqual(plan[0].args, {}, '歧义问句不得带 city 或回退定位坐标：' + question)
+		assert.equal(plan[0].plannerReason, 'AMBIGUOUS_DESTINATION')
+		assert.deepEqual(plan[0].plannerCandidates, ['泉州', '厦门'])
+		assert.equal(plan[0].argsSummary, '待确认目的地：泉州 / 厦门')
+		assert.ok(!plan.some((item) => ['web_search', 'get_coastal_weather_tide', 'generate_tide_checklist', 'search_nearby_spots'].includes(item.tool)))
+
+		// 完整 preflight：走本地歧义追问，零联网、零路线卡片，固定说明进入 extraKnowledge。
+		const preflight = await runner.runAgentPreflight({ userQuestion: question, geoContext: quanGeo })
+		assert.equal(preflight.usedWeb, false, '歧义选择不得触发联网搜索：' + question)
+		assert.deepEqual(preflight.sources, [])
+		assert.deepEqual(preflight.extraRefs, [])
+		assert.equal(preflight.toolTrace.length, 1)
+		assert.equal(preflight.toolTrace[0].tool, 'plan_coastal_itinerary')
+		assert.equal(preflight.toolTrace[0].ok, false)
+		assert.equal(preflight.toolTrace[0].argsSummary, '待确认目的地：泉州 / 厦门')
+		assert.match(preflight.toolTrace[0].summary, /^目的地不明确：可选 泉州 \/ 厦门。请先确认只想规划哪一个沿海目的地。$/)
+		assert.deepEqual(preflight.actions, [], '不得给任一城市或定位生成路线卡片：' + question)
+		assert.ok(preflight.extraKnowledge.includes('【海岸研学路线规划工具 · 目的地需确认】'))
+		assert.ok(preflight.extraKnowledge.includes('没有擅自选择，也没有推荐路线或生成卡片'))
+		assert.ok(preflight.extraKnowledge.includes('请先请用户明确只想规划哪一个目的地'))
+		assert.ok(preflight.extraKnowledge.includes('不要默认选第一个'))
+		assert.ok(!preflight.extraKnowledge.includes('推荐研学顺序：'))
+	}
+
+	// 对照：明确单目的地路线、带路线词的双目的地、纯时间范围海况的原路由不被新规则破坏。
+	assert.deepEqual(runner.planIntentTools('去泉州一天怎么安排观海路线').map((item) => [item.tool, item.args]), [['plan_coastal_itinerary', { city: '泉州' }]])
+	assert.deepEqual(runner.planIntentTools('泉州和厦门怎么选路线').map((item) => [item.tool, item.plannerReason]), [['plan_coastal_itinerary', 'AMBIGUOUS_DESTINATION']])
+	assert.deepEqual(runner.planIntentTools('平潭未来一天潮汐怎么样').map((item) => item.tool), ['get_coastal_weather_tide'])
+})

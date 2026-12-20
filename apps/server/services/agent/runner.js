@@ -474,6 +474,8 @@ const ITINERARY_DESTINATION_MAP = new Map(ITINERARY_DESTINATION_TERMS)
 const ITINERARY_GENERIC_PLACES = new Set(['海边', '海岸', '附近', '周边', '这里', '本地', '那里', '这边', '那边', '今天', '明天', '后天', '一天', '一日', '半日', '周末'])
 const ITINERARY_POLITE_PREFIX = /^(?:请问|请帮我|帮我|帮忙|麻烦|我想知道|想知道|你能|能不能|可以|可不可以|问一下|咨询一下|我想|想)+/
 const ITINERARY_RAW_DESTINATION = /^([\u4e00-\u9fa5]{2,20}?)(?=一天|一日|半日|周末|玩|游玩|旅游|旅行|观海|看海|看潮|潮汐|路线|行程|攻略|怎么|如何|附近|周边|打卡|研学|$)/
+// 纯目的地二选一（不一定出现“路线/行程”）：已识别出多个候选时，也应先追问而不是转去通用联网搜索。
+const ITINERARY_AMBIGUOUS_CHOICE = /怎么选|如何选|怎么挑|如何挑|选哪|选哪个|选哪一个|选哪里|挑哪|该选|该去哪|该去哪个|选择哪|哪个好|哪一个好|哪里好|去哪好|去哪儿好|哪个更|哪一个更|哪条更/
 
 function itineraryDestinationMentions(text) {
 	const out = []
@@ -605,9 +607,11 @@ function planIntentTools(userQuestion, { mentionedSpecies = [], geoContext = nul
 	const asksTideChecklist = /赶海|赶潮|下滩|挖蛤|拾贝|捡贝壳/.test(q) && /带什么|带啥|要带|装备|清单|准备什么|准备啥|注意事项|注意什么|注意哪些|安全|穿什么|穿啥|防护/.test(q)
 	const destinationResolution = resolveItineraryDestination(q)
 	const itineraryCity = destinationResolution.city
+	const ambiguousDestinationChoice = destinationResolution.ambiguous && ITINERARY_AMBIGUOUS_CHOICE.test(q)
 	// “未来一天/一日/半日”可能只是在描述海况时间范围，不单独作为行程意图；必须有明确规划/路线/游玩诉求。
-	const asksItinerary = /路线|行程|攻略|一日游|一日行程|怎么安排|如何安排|怎么规划|如何规划|怎么逛|怎么玩|如何玩|去哪玩|串联|顺路|研学|打卡|游玩|旅游|玩一天|逛一天|游一天/.test(q) &&
-		Boolean(mentionedPlace || itineraryCity || /观海|海岸|海边|沿海|观察点|滩涂|湿地|红树林|礁石|潮间带|海岛/.test(q))
+	// 当 resolver 已确认多个候选目的地时，“怎么选/选哪个/哪个好”等选择诉求直接进入歧义追问，不再落入 web_search。
+	const asksItinerary = (/路线|行程|攻略|一日游|一日行程|怎么安排|如何安排|怎么规划|如何规划|怎么逛|怎么玩|如何玩|去哪玩|串联|顺路|研学|打卡|游玩|旅游|玩一天|逛一天|游一天/.test(q) || ambiguousDestinationChoice) &&
+		Boolean(mentionedPlace || itineraryCity || destinationResolution.ambiguous || /观海|海岸|海边|沿海|观察点|滩涂|湿地|红树林|礁石|潮间带|海岛/.test(q))
 	// 优先级与互斥：带装备/安全诉求的赶海问句优先走赶海清单；纯路线/串联诉求才走路线规划，
 	// 并压过通用海况天气与周边搜索，避免一次提问重复触发多个地理工具。
 	const itineraryActive = asksItinerary && !asksTideChecklist
