@@ -255,16 +255,16 @@ async function getWeather24h(lat, lng) {
 async function getWeather7d(lat, lng) {
 	const loc = formatLocationParam(lat, lng)
 	const { value, cacheHit } = await cache.getOrFetch(
-		`qw:7d:${loc}`,
+		`qw:7d:${loc}:${todayYyyymmddChina()}`,
 		FORECAST_TTL_MS,
 		async () => {
 			const res = await fetchQWeather('/v7/weather/7d', { location: loc, lang: 'zh' })
 			if (!res.ok) return { degraded: true, reason: res.reason, today: null, list: [] }
 			const raw = Array.isArray(res.json.daily) ? res.json.daily : []
-			const list = raw.slice(0, 3).map((d) => ({
-				fxDate: String(d.fxDate || ''),
-				sunrise: String(d.sunrise || ''),
-				sunset: String(d.sunset || ''),
+			const list = raw.slice(0, 3).filter(Boolean).map((d) => ({
+				fxDate: typeof d.fxDate === 'string' ? d.fxDate : '',
+				sunrise: typeof d.sunrise === 'string' ? d.sunrise : '',
+				sunset: typeof d.sunset === 'string' ? d.sunset : '',
 				tempMax: String(d.tempMax || ''),
 				tempMin: String(d.tempMin || ''),
 				textDay: String(d.textDay || ''),
@@ -287,8 +287,13 @@ async function getWarnings(lat, lng) {
 		async () => {
 			const res = await fetchQWeather('/v7/warning/now', { location: loc, lang: 'zh' })
 			if (!res.ok) return { degraded: true, reason: res.reason, list: [] }
-			const raw = Array.isArray(res.json.warning) ? res.json.warning : []
-			const list = raw.map((w) => ({
+			// 保留能识别的预警，单条损坏不能掩盖同批次的危险信号。
+			const raw = res.json.warning
+			const entries = Array.isArray(raw) ? raw : [raw]
+			const valid = entries.filter((w) => w && typeof w === 'object' &&
+				[w.title, w.typeName, w.level, w.severity, w.severityColor].some((v) => typeof v === 'string' && v.trim()))
+			const degraded = res.empty || !Array.isArray(raw) || valid.length !== entries.length
+			const list = valid.map((w) => ({
 				id: String(w.id || ''),
 				title: String(w.title || ''),
 				typeName: String(w.typeName || ''),
@@ -298,7 +303,7 @@ async function getWarnings(lat, lng) {
 				pubTime: String(w.pubTime || ''),
 				text: String(w.text || '').slice(0, 240)
 			}))
-			return { degraded: false, reason: '', list }
+			return { degraded, reason: degraded ? '预警数据缺失或格式异常' : '', list }
 		},
 		{ resolveTtl: resolveDegradedTtl }
 	)
@@ -370,6 +375,17 @@ function validTideEvents(tide) {
 		Number.isFinite(Date.parse(item.fxTime)))
 }
 
+// 聚合预报必须匹配东八区的今天。兼容直接传入一对时刻的调用方。
+function resolveNight(todaySun, nowMs) {
+	const chinaNow = new Date(nowMs + 8 * 3600 * 1000).toISOString()
+	if (!todaySun || (todaySun.fxDate !== undefined && todaySun.fxDate !== chinaNow.slice(0, 10))) return null
+	const { sunrise, sunset } = todaySun
+	const hm = /^(?:[01]\d|2[0-3]):[0-5]\d$/
+	if (!hm.test(sunrise) || !hm.test(sunset) || sunrise >= sunset) return null
+	const time = chinaNow.slice(11, 16)
+	return time < sunrise || time >= sunset
+}
+
 // 潮时是独立观测事实。预警可单独触发停止，即使天气实况请求失败。
 function assessBeachRisk(weatherNow, warnings, suit) {
 	const weatherText = String(weatherNow?.text || '').trim()
@@ -377,7 +393,7 @@ function assessBeachRisk(weatherNow, warnings, suit) {
 	const weatherKnown = Boolean(weatherText && weatherText !== '未知' && Number.isFinite(windMax))
 	const lowKnown = Boolean(suit.nextLowTide)
 	const severeWarning = warnings.find((warning) =>
-		/台风|大风|暴雨|雷电|海浪|风暴潮|冰雹|高温|寒潮|暴雪|霜冻|道路结冰|橙|红|orange|red/i.test(
+		/台风|大风|暴雨|雷电|海浪|风暴潮|冰雹|高温|寒潮|暴雪|霜冻|道路结冰|橙|红|orange|red|severe|extreme/i.test(
 			[warning.title, warning.typeName, warning.level, warning.severity, warning.severityColor].join(' ')
 		))
 	const storm = /暴雨|雷|台风|冰雹|大风|暴雪|强对流|狂风/.test(weatherText)
@@ -393,6 +409,13 @@ function assessBeachRisk(weatherNow, warnings, suit) {
 		return {
 			...facts, level: 'caution', label: '暂勿下滩 · 请谨慎前往岸上观测点',
 			summary: windMax >= 5 ? '海风偏大 · 谨慎观测，请远离水线。' : '请留意气象预警和现场限制，远离水线。'
+		}
+	}
+	if (!suit.warningsKnown || suit.isNight === null) {
+		const missing = [!suit.warningsKnown && '气象预警', suit.isNight === null && '今日日出日落'].filter(Boolean)
+		return {
+			...facts, level: 'unknown', label: '海况未知 · 暂无法判断',
+			summary: missing.join('、') + '信息暂缺，请核实后再出行，暂缓下滩。'
 		}
 	}
 	if (!weatherKnown || !lowKnown || suit.level === 'unknown') {
@@ -415,7 +438,7 @@ function assessBeachRisk(weatherNow, warnings, suit) {
  * 基于真实气象、灾害预警与潮汐表评估「赶海 / 潮间带观测适宜度」。
  * 严禁编造任何未获取到的天气或潮汐数据。
  */
-function coastalAssessment({ weatherNow, warnings, tide, todaySun, source }) {
+function coastalAssessment({ weatherNow, warnings, tide, todaySun, source, warningsKnown = source?.warningsKnown ?? true }) {
 	const activeWarnings = Array.isArray(warnings) ? warnings.filter(Boolean) : []
 	const tideTable = validTideEvents(tide)
 	const nowMs = Date.now()
@@ -438,26 +461,15 @@ function coastalAssessment({ weatherNow, warnings, tide, todaySun, source }) {
 	}
 	const inLowTideWindow = Boolean(nextLow && nextLow.diffMin <= 120)
 
-	// 简单判断日出日落光线提示（基于中国东八区当前时间）
-	let isNight = Boolean(source?.isNight)
-	if (todaySun && todaySun.sunrise && todaySun.sunset) {
-		const chinaNow = new Date(nowMs + 8 * 3600 * 1000)
-		const nowMin = chinaNow.getUTCHours() * 60 + chinaNow.getUTCMinutes()
-		const parseHm = (s) => {
-			const parts = String(s || '').split(':')
-			return parts.length === 2 ? Number(parts[0]) * 60 + Number(parts[1]) : -1
-		}
-		const sr = parseHm(todaySun.sunrise)
-		const ss = parseHm(todaySun.sunset)
-		if (sr >= 0 && ss >= 0) {
-			isNight = nowMin < sr || nowMin > ss
-		}
-	}
+	// 清单重算只传 source，必须保留 null（未知），不能强制转成 false（白天）。
+	const isNight = todaySun === undefined
+		? (source?.isNight === null ? null : Boolean(source?.isNight))
+		: resolveNight(todaySun, nowMs)
 
 	const tideEvent = (event) => event && { time: event.hm, height: event.height, fxTime: event.fxTime }
 	const nextLowTide = tideEvent(nextLow)
 	const nextHighTide = tideEvent(nextHigh)
-	const risk = assessBeachRisk(weatherNow, activeWarnings, { level: source?.level, inLowTideWindow, isNight, nextLowTide })
+	const risk = assessBeachRisk(weatherNow, activeWarnings, { level: source?.level, inLowTideWindow, isNight, warningsKnown, nextLowTide })
 	const score = { danger: 20, caution: 52, unknown: null, good: 78, optimal: 92 }
 	const badge = { danger: '安全警示', caution: '谨慎观测', unknown: '资料暂缺', good: '窗口外', optimal: '干潮参考' }
 	const suitability = {
@@ -468,6 +480,7 @@ function coastalAssessment({ weatherNow, warnings, tide, todaySun, source }) {
 		summary: risk.summary,
 		tips: ['核实当地气象预警和潮汐表', '发现海水回涨立即向高处撤离'],
 		inLowTideWindow,
+		warningsKnown,
 		isNight,
 		nextLowTide,
 		nextHighTide
@@ -485,7 +498,7 @@ function evaluateCoastalSuitability(input) {
 async function getCoastalWeatherBundle(lat, lng) {
 	if (!isConfigured()) {
 		const reason = '未配置和风天气专属域名或 API Key'
-		const suitability = evaluateCoastalSuitability({ weatherNow: null, warnings: [], tide: null, todaySun: null })
+		const suitability = evaluateCoastalSuitability({ weatherNow: null, warnings: [], warningsKnown: false, tide: null, todaySun: null })
 		return {
 			degraded: true,
 			reason,
@@ -541,21 +554,27 @@ async function getCoastalWeatherBundle(lat, lng) {
 		tideHourly: tideRes.tideHourly || []
 	}
 
-	const weatherDegraded = Boolean(nowRes.degraded)
 	const suitability = evaluateCoastalSuitability({
 		weatherNow: nowRes.data,
 		warnings: warnRes.list,
+		warningsKnown: !warnRes.degraded,
 		tide: tidePayload,
 		todaySun: d7Res.today
 	})
+	const reason = [
+		nowRes.degraded && nowRes.reason,
+		warnRes.degraded && '气象预警暂不可用',
+		suitability.isNight === null && '今日日出日落暂不可用'
+	].filter(Boolean).join('；')
+	const weatherDegraded = nowRes.degraded || warnRes.degraded || suitability.isNight === null
 
 	return {
 		degraded: weatherDegraded,
-		reason: weatherDegraded ? nowRes.reason : '',
+		reason,
 		city: cityRes.data || null,
 		weather: {
 			degraded: weatherDegraded,
-			reason: weatherDegraded ? nowRes.reason : '',
+			reason,
 			now: nowRes.data || null,
 			hourly24: h24Res.list || [],
 			today: d7Res.today || null,
