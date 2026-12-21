@@ -252,6 +252,9 @@
 				return this.locationStore.loading ? '正在刷新实时海况…' : '点击可切换定位点与海况'
 			}
 		},
+		onLoad() {
+			this._pageUnloaded = false
+		},
 		onShow() {
 			this.settingsStore.applyToDom()
 			this.locationStore.ensureContext()
@@ -259,6 +262,14 @@
 		onHide() {
 			// 切走页面立即停播，避免识别结果的朗读在后台继续响
 			stop()
+		},
+		onUnload() {
+			// 识别请求/图片读取可能仍在飞：离开页面必须收起全局 loading，
+			// 否则返回键回到上一页后遮罩会一直挡到请求超时。
+			this._pageUnloaded = true
+			try {
+				uni.hideLoading()
+			} catch (e) {}
 		},
 		methods: {
 			goLogin() {
@@ -325,12 +336,15 @@
 				}
 				const reader = new FileReader();
 				reader.onload = async (e) => {
+					if (this._pageUnloaded) return
 					this.base64Data = String((e && e.target && e.target.result) || '');
 					// 生成持久缩略图（H5 的 blob 地址刷新即失效，不能存历史）
 					this.thumbData = await this.makeThumb(fileObj);
+					if (this._pageUnloaded) return
 					uni.hideLoading();
 				};
 				reader.onerror = () => {
+					if (this._pageUnloaded) return
 					uni.hideLoading();
 					this.fail('图片读取失败');
 				};
@@ -480,6 +494,7 @@
 				try {
 					const geoPayload = this.locationStore.aiGeoPayload
 					const data = await identify(this.base64Data, geoPayload);
+					if (this._pageUnloaded) return
 					const list = (data && data.results) || [];
 
 					if (list.length > 0) {
@@ -495,6 +510,7 @@
 						playFeedback('sonar', { haptic: true });
 						// 识别成功后才写历史，避免"选过图"被当成"识别过"
 						await this.saveHistory(this.resultData);
+						if (this._pageUnloaded) return
 						uni.hideLoading();
 						uni.showToast({ title: '识别完成', icon: 'success' });
 					} else {
@@ -503,6 +519,7 @@
 						playFeedback('error', { haptic: true });
 					}
 				} catch (error) {
+					if (this._pageUnloaded) return
 					uni.hideLoading();
 					if (error && (error.code === 1004 || error.statusCode === 401)) {
 						this.userStore.clearSession();
