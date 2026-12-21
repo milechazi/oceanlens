@@ -160,6 +160,7 @@
 							class="ai-disclaimer">AI 生成内容，仅供参考</text>
 
 						<view class="message-meta">
+							<text v-if="item.interrupted && item.content" class="stopped-tag">回复中断</text>
 							<text v-if="item.stopped && item.content" class="stopped-tag">已停止</text>
 							<text class="message-time">{{ item.createTime }}</text>
 							<TtsButton v-if="item.type === 'ai' && item.content && !item.error && !item.welcome" compact
@@ -539,6 +540,10 @@
 				quickPool: QUICK_POOL,
 				suggestionOffset: 0
 			}
+		},
+		created() {
+			// 回复代次：停止后仍在等待握手的旧异步流程，凭代次不匹配直接退出
+			this._replyGeneration = 0
 		},
 		computed: {
 			isLoggedIn() {
@@ -1014,7 +1019,7 @@
 				const list = []
 				for (let i = this.messageList.length - 1; i >= 0 && list.length < HISTORY_LIMIT; i--) {
 					const item = this.messageList[i]
-					if (item.error || !item.content) continue
+					if (item.error || item.interrupted || !item.content) continue
 					list.unshift({
 						role: item.type === 'user' ? 'user' : 'assistant',
 						content: item.content
@@ -1272,17 +1277,24 @@
 				this.startReply(text)
 			},
 			async startReply(text) {
+				if (this.isGenerating) {
+					uni.showToast({ title: '正在生成回复，请先停止当前回答', icon: 'none' })
+					return false
+				}
+				const generation = ++this._replyGeneration
 				this.typing = true
 				this.scrollToBottom('msg-typing')
 				if (this.config.engine === 'echo') {
-					this.startEcho(text)
-					return
+					this.startEcho(text, generation)
+					return true
 				}
-				await this.replyOnline(text)
+				await this.replyOnline(text, generation)
+				return true
 			},
-			startEcho(text) {
+			startEcho(text, generation) {
 				this.echoTimer = setTimeout(() => {
 					this.echoTimer = null
+					if (generation !== this._replyGeneration) return
 					this.typing = false
 					this.typeReply(this.echo(text), [])
 				}, this.effectiveDelay())
@@ -1298,6 +1310,10 @@
 				this.socketClient = createChatSocketClient({
 					onStateChange: (state) => {
 						this.wsStatus = state
+						// 服务端在连接关闭时会中止该连接上的生成；首帧后断线也必须由客户端统一收尾
+						if ((state === 'reconnecting' || state === 'closed') && this._currentWsReqId) {
+							this.interruptWsReply('连接已断开，回复未完成，请重试')
+						}
 					},
 					onMessage: (frame) => {
 						this.handleWsMessage(frame)
@@ -1516,6 +1532,40 @@
 					}
 				}
 			},
+			/**
+			 * WebSocket 连接中断或主动销毁时收尾当前流式回复：
+			 * flush 已收到的 delta、清 throttle/fallback 定时器、复位生成状态，并保留可重试入口。
+			 */
+			interruptWsReply(message = '连接已断开，回复未完成，请重试') {
+				if (!this._currentWsReqId) return
+				if (this._wsFallbackTimer) {
+					clearTimeout(this._wsFallbackTimer)
+					this._wsFallbackTimer = null
+				}
+				if (this._throttleTimer) {
+					clearInterval(this._throttleTimer)
+					this._throttleTimer = null
+				}
+				this.flushDelta()
+				const targetId = this._currentWsTargetMsgId
+				this._currentWsReqId = null
+				this._currentWsTargetMsgId = null
+				this.typingId = 0
+				this.requesting = false
+				this.typing = false
+				const item = this.messageList.find((m) => m.id === targetId)
+				if (item) {
+					item.typing = false
+					item.statusText = ''
+					if (item.content) {
+						item.interrupted = true
+						this.scrollToBottom('msg-' + item.id)
+					} else {
+						this.removeMessage(item.id)
+					}
+				}
+				this.pushError({ message }, this._currentSendText || '')
+			},
 			flushDelta() {
 				if (!this._pendingDelta) return
 				const chunk = this._pendingDelta
@@ -1617,7 +1667,7 @@
 				}
 				return this.socketClient && this.socketClient.getState() === 'open'
 			},
-			async replyOnline(text) {
+			async replyOnline(text, generation) {
 				if (!this.isLoggedIn) {
 					this.typing = false
 					this.requesting = false
@@ -1625,6 +1675,7 @@
 					this.goLogin()
 					return
 				}
+				if (generation !== this._replyGeneration) return
 				this._currentSendText = text
 				const isCustom = this.config.engine === 'llm' && this.config.providerMode === 'custom'
 
@@ -1636,12 +1687,14 @@
 
 				// 2. 云端托管模式：若刚从详情页「问问 AI」跳入仍在握手中，短暂等待握手完成以优先走持久流式通道
 				const wsReady = await this.waitForSocketReady(1500)
+				if (generation !== this._replyGeneration) return
 				if (wsReady) {
 					const sent = this.sendViaWebSocket(text)
 					if (sent) return
 				}
 
 				// 3. 长连接未就绪或发送失败：自动无缝回退 HTTP POST /api/ai/chat
+				if (generation !== this._replyGeneration) return
 				await this.replyOnlineHttp(text)
 			},
 			async replyOnlineHttp(text) {
@@ -1727,6 +1780,16 @@
 				const trace = Array.isArray(meta.toolTrace)
 					? meta.toolTrace.map((t) => Object.assign({ status: t.ok ? 'done' : 'warn' }, t))
 					: []
+				// 防御性收尾任何遗留的打字机句柄，避免旧 interval 继续写消息或覆盖新回复
+				if (this.typingTimer) {
+					clearInterval(this.typingTimer)
+					this.typingTimer = null
+					const previous = this.messageList.find((m) => m.id === this.typingId)
+					if (previous) {
+						previous.typing = false
+						previous.stopped = true
+					}
+				}
 				const id = this.pushMessage('ai', '', {
 					typing: true,
 					refs: Array.isArray(refs) ? refs : [],
@@ -1745,7 +1808,7 @@
 				this.typingTimer = setInterval(() => {
 					const item = this.messageList.find((m) => m.id === id)
 					if (!item) {
-						this.finishTyping()
+						this.finishTyping(id)
 						return
 					}
 					shown = Math.min(text.length, shown + TYPE_CHUNK)
@@ -1753,10 +1816,11 @@
 					item.mdBlocks = this.parseMarkdown(item.content)
 					item.typing = shown < text.length
 					this.scrollToBottom('msg-' + id)
-					if (shown >= text.length) this.finishTyping()
+					if (shown >= text.length) this.finishTyping(id)
 				}, TYPE_INTERVAL)
 			},
-			finishTyping() {
+			finishTyping(id) {
+				if (id !== undefined && this.typingId !== id) return
 				if (this.typingTimer) {
 					clearInterval(this.typingTimer)
 					this.typingTimer = null
@@ -1766,6 +1830,8 @@
 				this.typingId = 0
 			},
 			stopGeneration() {
+				// 使仍在等待 Socket 握手或 echo 延迟的旧异步流程失效
+				this._replyGeneration = (this._replyGeneration || 0) + 1
 				if (this._wsFallbackTimer) {
 					clearTimeout(this._wsFallbackTimer)
 					this._wsFallbackTimer = null
@@ -1821,12 +1887,20 @@
 				this.typing = false
 			},
 			retry(item) {
+				if (this.isGenerating) {
+					uni.showToast({ title: '正在生成回复，请先停止当前回答', icon: 'none' })
+					return
+				}
 				const text = item.retryText || ''
 				if (!text) return
 				this.removeMessage(item.id)
 				this.startReply(text)
 			},
 			useFallback(item) {
+				if (this.isGenerating) {
+					uni.showToast({ title: '正在生成回复，请先停止当前回答', icon: 'none' })
+					return
+				}
 				this.config.engine = 'echo'
 				this.saveConfig()
 				this.removeMessage(item.id)
