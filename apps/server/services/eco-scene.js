@@ -132,8 +132,9 @@ function recommendSpeciesForScene({ wgs84, regionText = '', nearestSpot = null, 
 	const badSeaWeather = suitLevel === 'danger' || suitLevel === 'caution'
 
 	const scored = []
-	for (const sp of allSpecies) {
-		const zoneKey = (sp.habitatZone && sp.habitatZone.key) || 'intertidal'
+	for (const row of allSpecies) {
+		const sp = speciesKb.toSummary(row)
+		const zoneKey = sp.habitatZone.key
 		let score = 0
 		const reasons = []
 
@@ -148,7 +149,7 @@ function recommendSpeciesForScene({ wgs84, regionText = '', nearestSpot = null, 
 			if (!reasons.length) reasons.push(`匹配附近${biomeName}`)
 		}
 
-		if (inFujian && sp.isLocal) {
+		if (inFujian && sp.local) {
 			score += 24
 			reasons.push('福建沿海本土物种')
 		} else if (inSouth && zoneKey === 'reef_shallow') {
@@ -163,17 +164,17 @@ function recommendSpeciesForScene({ wgs84, regionText = '', nearestSpot = null, 
 		if (badSeaWeather) {
 			if (zoneKey === 'coastal_air') {
 				score += 20
-				reasons.push('风浪较大 · 推荐岸上安全观鸟')
+				reasons.push('暂勿下滩 · 推荐线上观鸟图鉴')
 			} else if (zoneKey === 'pelagic_deep') {
 				score += 10
-				reasons.push('风浪不宜下滩 · 推荐线上深度图鉴')
+				reasons.push('暂勿下滩 · 推荐线上深度图鉴')
 			} else if (zoneKey === 'intertidal') {
 				score -= 8
 			}
 		} else if (inLowTide) {
 			if (zoneKey === 'intertidal') {
 				score += 24
-				reasons.push('干潮窗口期 · 潮间带易观察')
+				reasons.push(suitLevel === 'unknown' ? '干潮窗口 · 潮间带图鉴' : '干潮窗口期 · 潮间带易观察')
 			} else if (zoneKey === 'coastal_air') {
 				score += 10
 				reasons.push('退潮滩涂鸟类觅食活跃')
@@ -181,32 +182,30 @@ function recommendSpeciesForScene({ wgs84, regionText = '', nearestSpot = null, 
 		} else if (isNight) {
 			if (/海葵|章鱼|乌贼|蟹|鲎|水母/.test(sp.name + sp.groupName)) {
 				score += 14
-				reasons.push('夜间活跃 / 沿海夜观热点')
+				reasons.push('夜间活跃物种图鉴')
 			}
 		} else if (suitLevel === 'good' || suitLevel === 'optimal') {
 			if (zoneKey === 'intertidal' || zoneKey === 'reef_shallow') {
 				score += 10
-				if (!reasons.length) reasons.push('当前海况平稳 · 适宜近岸探索')
+				if (!reasons.length) reasons.push('近岸生境物种图鉴')
 			}
 		}
 
 		// 视觉丰富度微加分（有实拍视频或高识别度）
 		if (sp.videoUrl) score += 4
-		if (sp.isLocal && !inFujian) score += 2
+		if (sp.local && !inFujian) score += 2
 
 		if (score > 0) {
-			const summary = speciesKb.toSummary(sp)
-			scored.push(
-				Object.assign({}, summary, {
-					matchScore: score,
-					matchReasons: reasons.slice(0, 3),
-					primaryReason: reasons[0] || '周边海域推荐观察'
-				})
-			)
+			scored.push({
+				...sp,
+				matchScore: score,
+				matchReasons: reasons.slice(0, 3),
+				primaryReason: reasons[0] || '海洋物种图鉴'
+			})
 		}
 	}
 
-	scored.sort((a, b) => b.matchScore - a.matchScore || Number(b.isLocal) - Number(a.isLocal) || a.id - b.id)
+	scored.sort((a, b) => b.matchScore - a.matchScore || Number(b.local) - Number(a.local) || a.id - b.id)
 	return scored.slice(0, Math.max(1, Math.min(20, Number(limit) || 8)))
 }
 
@@ -357,7 +356,7 @@ async function buildAiSceneContext(rawGeoInput) {
 		if (scene.nearestSpot) {
 			const sp = scene.nearestSpot
 			lines.push(`- 最近海岸生态观察点：${sp.name}（${sp.district} · ${sp.category}，距离约 ${sp.distanceText}）`)
-			if (sp.tideTip) lines.push(`- 该观察点安全与潮汐提示：${sp.tideTip}`)
+			if (sp.tideTip && scene.suitability?.level === 'optimal') lines.push(`- 观察点档案中的潮汐提示（仅供参考）：${sp.tideTip}`)
 		}
 
 		const wNow = scene.weather && scene.weather.now
@@ -465,7 +464,7 @@ function enrichIdentifyResultsWithScene(matchedResults, identifyScene) {
 			} else if (recommendedIds.has(spId)) {
 				boost = 3.0
 				geoTag = '当前位置与海况高概率种'
-			} else if (inFujian && sp.isLocal) {
+			} else if (inFujian && sp.local) {
 				boost = 2.0
 				geoTag = '福建沿海本土常见种'
 			}
