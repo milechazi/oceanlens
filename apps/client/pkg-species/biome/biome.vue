@@ -307,6 +307,7 @@
 			this.statusBarHeight = (uni.getSystemInfoSync().statusBarHeight || 0)
 			const key = (options && options.key) || 'intertidal'
 			this.biomeKey = String(key)
+			this._listSeq = 0
 			this.loadBiome()
 		},
 		onHide() {
@@ -376,36 +377,45 @@
 				return n < 10 ? '0' + n : String(n)
 			},
 			async loadBiome() {
+				const seq = ++this._listSeq
 				this.loading = true
 				try {
 					const detail = await fetchBiomeDetail(this.biomeKey, { page: 1, pageSize: this.pageSize, iucn: this.iucn })
+					if (seq !== this._listSeq) return
 					this.biome = detail
 					this.speciesList = (detail.species && detail.species.list) || []
 					this.speciesTotal = (detail.species && detail.species.total) || 0
 					this.hasMore = !!(detail.species && detail.species.hasMore)
 					this.page = 1
 				} catch (e) {
+					if (seq !== this._listSeq) return
 					this.biome = null
 					toast('群系档案加载失败，请稍后再试')
 				} finally {
-					this.loading = false
+					if (seq === this._listSeq) this.loading = false
 				}
 			},
 			async selectIucn(code) {
 				this.iucn = this.iucn === code ? '' : code
+				const seq = ++this._listSeq
 				this.loadingMore = true
 				try {
 					const detail = await fetchBiomeDetail(this.biomeKey, { page: 1, pageSize: this.pageSize, iucn: this.iucn })
+					if (seq !== this._listSeq) return
 					this.speciesList = (detail.species && detail.species.list) || []
 					this.speciesTotal = (detail.species && detail.species.total) || 0
 					this.hasMore = !!(detail.species && detail.species.hasMore)
 					this.page = 1
+				} catch (e) {
+					if (seq !== this._listSeq) return
+					toast((e && e.message) || '群系筛选加载失败，请稍后再试')
 				} finally {
-					this.loadingMore = false
+					if (seq === this._listSeq) this.loadingMore = false
 				}
 			},
 			async loadMore() {
 				if (this.loadingMore || !this.hasMore) return
+				const seq = ++this._listSeq
 				this.loadingMore = true
 				try {
 					const nextPage = this.page + 1
@@ -414,12 +424,16 @@
 						pageSize: this.pageSize,
 						iucn: this.iucn
 					})
+					if (seq !== this._listSeq) return
 					const list = (detail.species && detail.species.list) || []
 					this.speciesList = this.speciesList.concat(list)
 					this.hasMore = !!(detail.species && detail.species.hasMore)
 					this.page = nextPage
+				} catch (e) {
+					if (seq !== this._listSeq) return
+					toast((e && e.message) || '加载更多失败，请稍后再试')
 				} finally {
-					this.loadingMore = false
+					if (seq === this._listSeq) this.loadingMore = false
 				}
 			},
 			onVideoError() {
