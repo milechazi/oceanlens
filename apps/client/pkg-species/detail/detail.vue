@@ -1030,7 +1030,11 @@
 			toggleFavorite() {
 				if (!this.detail) return
 				if (!requireLogin(ROUTES.DETAIL + '?id=' + this.detail.id)) return
-				const result = toggleFavorite(this.userStore.userInfo.id, this.detail.id)
+				const speciesId = String(this.detail.id)
+				const result = toggleFavorite(this.userStore.userInfo.id, speciesId, (settled) => {
+					// 远端同步失败会回滚本地缓存；页面图标要跟最终本地状态一致，不能停在乐观态
+					if (this.detail && String(this.detail.id) === speciesId) this.favorited = !!settled
+				})
 				this.favorited = result
 				if (result) {
 					this.pulseFavoriteIcon()

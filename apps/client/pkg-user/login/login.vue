@@ -75,7 +75,7 @@
 	import { ROUTES } from '@/config/routes.js'
 	import { useUserStore } from '@/stores/user.js'
 	import { useSettingsStore } from '@/stores/settings.js'
-	import { go, redirect, back } from '@/utils/router.js'
+	import { go, redirect, back, safeInternalRedirect } from '@/utils/router.js'
 	import { KEYS, remove } from '@/utils/storage.js'
 	import { readRemembered, saveRemembered as persistRemembered } from '@/utils/secure-store.js'
 	import { isUsername, isPassword } from '@/utils/validate.js'
@@ -128,11 +128,13 @@
 		onLoad(options) {
 			const query = options || {}
 			if (query.redirect) {
+				let target = ''
 				try {
-					this.redirect = decodeURIComponent(query.redirect)
+					target = decodeURIComponent(query.redirect)
 				} catch (e) {
-					this.redirect = ''
+					target = query.redirect
 				}
+				this.redirect = safeInternalRedirect(target)
 			}
 			if (query.username) {
 				try {

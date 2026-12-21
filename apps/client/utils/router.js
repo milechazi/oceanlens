@@ -61,3 +61,16 @@ export function back(fallback = ROUTES.HOME) {
 	}
 	uni.reLaunch({ url: fallback })
 }
+
+/**
+ * 登录 / 注册回跳地址白名单：只接受已登记页面的站内绝对路径（可以带 query）。
+ * 外部 URL、协议相对地址、非登记路径以及登录/注册页自身一律视为无效，返回空串由调用方走默认去向。
+ */
+export function safeInternalRedirect(value) {
+	const raw = String(value || '').trim()
+	if (!raw || raw.charAt(0) !== '/' || raw.charAt(1) === '/' || raw.charAt(1) === '\\') return ''
+	const path = raw.split('?')[0].split('#')[0]
+	const known = Object.keys(ROUTES).some((key) => ROUTES[key] === path)
+	if (!known || path === ROUTES.LOGIN || path === ROUTES.REGISTER) return ''
+	return raw
+}
