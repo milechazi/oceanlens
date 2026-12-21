@@ -1212,9 +1212,14 @@
 			sendQuestion(text) {
 				const value = String(text || '').trim()
 				if (!value) return
+				if (this.isGenerating) {
+					uni.showToast({ title: '正在生成回复，请先停止当前回答', icon: 'none' })
+					return false
+				}
 				this.inputText = ''
 				this.pushMessage('user', value)
 				this.startReply(value)
+				return true
 			},
 			goSpecies(refItem) {
 				if (!refItem || !refItem.id) return
@@ -1527,7 +1532,7 @@
 						if (errCode > 0 && errCode < 1010) {
 							this.pushError({ code: errCode, message: frame.message || '请求未通过校验' }, this._currentSendText || '')
 						} else {
-							this.replyOnlineHttp(this._currentSendText || '')
+							this.replyOnlineHttp(this._currentSendText || '', this._replyGeneration)
 						}
 					}
 				}
@@ -1581,8 +1586,9 @@
 					this.scrollToBottom('msg-' + item.id)
 				}
 			},
-			sendViaWebSocket(text) {
+			sendViaWebSocket(text, generation = this._replyGeneration) {
 				try {
+					if (generation !== this._replyGeneration) return false
 					const reqId = 'req_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7)
 					this._currentWsReqId = reqId
 					this._pendingDelta = ''
@@ -1635,7 +1641,7 @@
 					if (this._wsFallbackTimer) clearTimeout(this._wsFallbackTimer)
 					this._wsFallbackTimer = setTimeout(() => {
 						this._wsFallbackTimer = null
-						if (this._currentWsReqId === reqId && !this._pendingDelta) {
+						if (generation === this._replyGeneration && this._currentWsReqId === reqId && !this._pendingDelta) {
 							try {
 								if (this.socketClient) this.socketClient.send({ type: 'abort', reqId: reqId })
 							} catch (e) {}
@@ -1644,7 +1650,7 @@
 							this._currentWsTargetMsgId = null
 							this.typingId = 0
 							this.requesting = false
-							this.replyOnlineHttp(text)
+							this.replyOnlineHttp(text, generation)
 						}
 					}, 6500)
 
@@ -1681,7 +1687,7 @@
 
 				// 1. 若为自定义供应商模式 (BYOK)，直接经 requestExternal HTTP 走对应 OpenAI / Anthropic 协议
 				if (isCustom) {
-					await this.replyOnlineHttp(text)
+					await this.replyOnlineHttp(text, generation)
 					return
 				}
 
@@ -1689,15 +1695,16 @@
 				const wsReady = await this.waitForSocketReady(1500)
 				if (generation !== this._replyGeneration) return
 				if (wsReady) {
-					const sent = this.sendViaWebSocket(text)
+					const sent = this.sendViaWebSocket(text, generation)
 					if (sent) return
 				}
 
 				// 3. 长连接未就绪或发送失败：自动无缝回退 HTTP POST /api/ai/chat
 				if (generation !== this._replyGeneration) return
-				await this.replyOnlineHttp(text)
+				await this.replyOnlineHttp(text, generation)
 			},
-			async replyOnlineHttp(text) {
+			async replyOnlineHttp(text, generation = this._replyGeneration) {
+				if (generation !== this._replyGeneration) return
 				this.requesting = true
 				this.typing = true
 				this.scrollToBottom('msg-typing')
@@ -1721,9 +1728,11 @@
 						},
 						customProvider: customProvider,
 						onTask: (task) => {
+							if (generation !== this._replyGeneration) return
 							this.currentTask = task
 						}
 					})
+					if (generation !== this._replyGeneration) return
 					this.requesting = false
 					this.typing = false
 					this.currentTask = null
@@ -1736,6 +1745,7 @@
 						playFeedback('sonar', { haptic: true })
 					}
 				} catch (error) {
+					if (generation !== this._replyGeneration) return
 					this.requesting = false
 					this.typing = false
 					this.currentTask = null
@@ -1750,6 +1760,13 @@
 						return
 					}
 					this.pushError(error, text)
+				} finally {
+					// 只有当前代次才允许复位共享状态；迟到的旧响应/异常不得覆盖新回复
+					if (generation === this._replyGeneration) {
+						this.requesting = false
+						this.typing = false
+						this.currentTask = null
+					}
 				}
 			},
 			pushError(error, text) {
