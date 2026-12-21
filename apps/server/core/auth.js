@@ -24,7 +24,7 @@ function getDeviceId(req) {
  * 退出登录 / 改密码后 version++，旧 token 立即失效。
  * 注意：允许 status === 0 的已停用用户通过认证，以便只读接口返回 200（写接口由 requireActiveUser 拦 403）。
  */
-function requireUser(req) {
+function requireUser(req, { trackDevice = true } = {}) {
 	const token = getBearer(req)
 	if (!token) {
 		throw new HttpError(CODES.UNAUTHORIZED, '请先登录', 401)
@@ -41,7 +41,7 @@ function requireUser(req) {
 	}
 
 	const deviceId = getDeviceId(req)
-	if (deviceId && isValidUuidV4(deviceId) && String(user.device_id || '') !== deviceId) {
+	if (trackDevice && deviceId && isValidUuidV4(deviceId) && String(user.device_id || '') !== deviceId) {
 		try {
 			db.touchDeviceId(user.id, deviceId)
 			user.device_id = deviceId

@@ -1,6 +1,7 @@
 const crypto = require('node:crypto')
 const config = require('../config')
 const rate = require('../core/rate-limit')
+const { assertCurrentAccount, trackAccountSession } = require('../core/account-sessions')
 const llm = require('../clients/llm')
 const speciesKb = require('../services/species-kb')
 const tokenLib = require('../core/token')
@@ -176,7 +177,7 @@ async function handleChat(conn, state, msg) {
 
 	const rawGeoContext = msg.geoContext || msg.geo_context || null
 	const controller = new AbortController()
-	const record = { controller: controller, aborted: false }
+	const record = { controller, aborted: false, revoked: false }
 	state.inflight.set(reqId, record)
 	const startedAt = Date.now()
 	const querySummary = telemetry.summarizeMessages(messages)
@@ -186,6 +187,12 @@ async function handleChat(conn, state, msg) {
 	let speciesId = null
 	let refs = []
 	let preflight = { toolTrace: [], extraKnowledge: '', extraRefs: [], sources: [], actions: [], usedWeb: false }
+	// 单条消息可以自带 token，任务归属以本轮鉴权结果为准。
+	const release = trackAccountSession(user.id, () => {
+		record.revoked = true
+		record.aborted = true
+		controller.abort()
+	})
 
 	try {
 		if (enableRag || rawGeoContext || enableTools) {
@@ -201,6 +208,8 @@ async function handleChat(conn, state, msg) {
 		const kbText = enableRag ? speciesKb.buildKnowledgePrompt(mentioned) : ''
 		const spotGuideRag = enableRag ? ecoScene.buildSpotGuideRagPrompt(userTexts.join('\n'), 4) : ''
 		const sceneCtx = await ecoScene.buildAiSceneContext(rawGeoContext)
+		if (record.aborted) return
+		assertCurrentAccount(user)
 
 		preflight = enableTools
 			? await agentRunner.runAgentPreflight({
@@ -239,6 +248,7 @@ async function handleChat(conn, state, msg) {
 			: { toolTrace: [], extraKnowledge: '', extraRefs: [], sources: [], actions: [], usedWeb: false }
 
 		if (record.aborted) return
+		assertCurrentAccount(user)
 
 		const knowledge = [sceneCtx.promptText, spotGuideRag, kbText, preflight.extraKnowledge].filter(Boolean).join('\n\n')
 		const seenRefId = new Set()
@@ -298,6 +308,8 @@ async function handleChat(conn, state, msg) {
 				conn.sendJson({ type: 'reasoning', reqId: reqId, content: piece })
 			}
 		})
+		if (record.revoked) return
+		assertCurrentAccount(user)
 		if (record.aborted) {
 			telemetry.logLlmCall({
 				kind: 'chat_ws',
@@ -367,6 +379,8 @@ async function handleChat(conn, state, msg) {
 			toolTrace: preflight.toolTrace || []
 		})
 	} catch (error) {
+		if (record.revoked) return
+		assertCurrentAccount(user)
 		const aborted = record.aborted || (error && error.code === 'CLIENT_ABORT')
 		telemetry.logLlmCall({
 			kind: 'chat_ws',
@@ -401,6 +415,7 @@ async function handleChat(conn, state, msg) {
 		}
 		sendError(conn, reqId, error)
 	} finally {
+		release()
 		state.inflight.delete(reqId)
 	}
 }
@@ -456,6 +471,11 @@ function onConnection(conn, req) {
 		url = null
 	}
 	const token = url ? String(url.searchParams.get('token') || '') : ''
+	const owner = resolveUser(token)
+	const release = owner && trackAccountSession(owner.id, () => {
+		state.token = ''
+		conn.close(1008, 'Session revoked')
+	})
 	const state = {
 		token: token,
 		inflight: new Map()
@@ -479,6 +499,7 @@ function onConnection(conn, req) {
 	})
 
 	conn.onClose(() => {
+		if (release) release()
 		for (const record of state.inflight.values()) {
 			record.aborted = true
 			record.controller.abort()

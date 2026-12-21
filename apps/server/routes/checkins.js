@@ -1,3 +1,4 @@
+const { assertCurrentAccount } = require('../core/account-sessions')
 const { readBody, sendOk } = require('../core/http')
 const geo = require('../services/geo')
 const spotsRepo = require('../repositories/spots')
@@ -71,6 +72,7 @@ async function create(req, res) {
 		})
 	}
 
+	assertCurrentAccount(actor.user)
 	const saved = checkinsRepo.createCheckin({
 		actorKey: actor.actorKey,
 		userId: actor.userId,

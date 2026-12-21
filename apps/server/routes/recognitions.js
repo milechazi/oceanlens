@@ -1,3 +1,4 @@
+const { assertCurrentAccount } = require('../core/account-sessions')
 const db = require('../core/db')
 const { readBody, sendOk } = require('../core/http')
 const { requireUser, requireActiveUser } = require('../core/auth')
@@ -42,6 +43,7 @@ async function create(req, res) {
 		throw new HttpError(CODES.PARAM, 'clientId 过长')
 	}
 
+	assertCurrentAccount(user)
 	const row = db.insertRecognition({
 		userId: user.id,
 		clientId: clientId || null,

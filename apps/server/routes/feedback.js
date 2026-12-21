@@ -1,3 +1,4 @@
+const { assertCurrentAccount } = require('../core/account-sessions')
 const db = require('../core/db')
 const rate = require('../core/rate-limit')
 const { clientIp, readBody, sendOk } = require('../core/http')
@@ -39,6 +40,7 @@ async function create(req, res) {
 		throw new HttpError(CODES.PARAM, '反馈类型不正确', 400)
 	}
 
+	assertCurrentAccount(user)
 	rate.record(key)
 	const row = db.insertFeedback({
 		userId: user ? user.id : null,

@@ -25,6 +25,12 @@ export const API_CONTRACTS = {
 		PROFILE: '/user/profile',
 		STATS: '/user/stats',
 		PASSWORD: '/user/password',
+		/**
+		 * DELETE，普通用户 Bearer + { password: string }，允许停用账号本人验密。
+		 * 200 data.deleted=true，旧会话失效，demo 同事务重建。仅保留匿名统计和邀请码额度。
+		 * 400 参数/密码错误，401 凭证失效或重复注销，409 data.relatedCount 关联冲突，
+		 * 429 验密限流。清理失败整体回滚。
+		 */
 		ACCOUNT: '/user/account'
 	},
 	FAVORITES: {
@@ -90,6 +96,7 @@ export const API = {
 	adminMe: '/admin/me',
 	adminLogout: '/admin/logout',
 	adminPassword: '/admin/me/password',
+	// 累计量含注销汇总。近 24 小时、待办、明细和导出仅计现存记录。
 	adminOverview: '/admin/overview',
 	adminTelemetry: '/admin/telemetry',
 	adminAiLogs: '/admin/ai-logs',
