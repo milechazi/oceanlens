@@ -891,7 +891,7 @@ onMounted(() => {
           </el-col>
           <el-col :span="8">
             <el-form-item label="Slug 标识" prop="slug">
-              <el-input v-model.trim="articleForm.slug" placeholder="留空自动生成" />
+              <el-input v-model.trim="articleForm.slug" placeholder="留空自动生成（编辑时清空会重新生成）" />
             </el-form-item>
           </el-col>
           <el-col :span="24">

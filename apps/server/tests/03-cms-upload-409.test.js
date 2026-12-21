@@ -133,3 +133,41 @@ test('观察点详情返回关联物种摘要，不因 speciesKb 未导入抛 50
 	assert.ok(detail.relatedSpecies.length >= 1, '应解析出至少 1 条上架关联物种摘要')
 	assert.ok(detail.relatedSpecies[0].name, '关联物种摘要应包含物种名称')
 })
+
+test('科普专栏 slug 留空自动生成且更新清空不写入空唯一值', async (t) => {
+	const { request, adminLogin } = await startServer(t)
+	const { token } = await adminLogin()
+	const base = '/api/admin/articles'
+	const first = await expectJson(await request('POST', base, {
+		token, json: { title: 'Slug 回归专栏一', slug: '' }
+	}), 200)
+	const second = await expectJson(await request('POST', base, {
+		token, json: { title: 'Slug 回归专栏二', slug: '   ' }
+	}), 200)
+	assert.match(first.slug, /^article-\d+-\d+(?:-\d+)?$/)
+	assert.match(second.slug, /^article-\d+-\d+(?:-\d+)?$/)
+	assert.notEqual(first.slug, second.slug)
+
+	const clearedFirst = await expectJson(await request('PUT', `${base}/${first.id}`, {
+		token, json: { slug: '' }
+	}), 200)
+	const clearedSecond = await expectJson(await request('PUT', `${base}/${second.id}`, {
+		token, json: { slug: '   ' }
+	}), 200)
+	assert.ok(clearedFirst.slug && clearedFirst.slug.trim() !== '')
+	assert.ok(clearedSecond.slug && clearedSecond.slug.trim() !== '')
+	assert.notEqual(clearedFirst.slug, clearedSecond.slug)
+
+	const list = await expectJson(await request('GET', `${base}?page=1&pageSize=100`, { token }), 200)
+	const saved = list.list.filter((item) => item.id === first.id || item.id === second.id)
+	assert.equal(saved.length, 2)
+	assert.ok(saved.every((item) => item.slug && item.slug.trim() !== ''))
+
+	const duplicate = await expectError(await request('PUT', `${base}/${first.id}`, {
+		token, json: { slug: clearedSecond.slug }
+	}), 409)
+	assert.ok(duplicate.message.includes('slug'))
+	await expectError(await request('PUT', `${base}/${first.id}`, {
+		token, json: { slug: '非法 slug!' }
+	}), 400)
+})
