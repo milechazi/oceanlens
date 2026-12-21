@@ -3033,62 +3033,72 @@
 
 	/* ================= v4.0 Agent 工具轨迹、联网引用与安全动作卡片 ================= */
 	.tools-card {
-		margin: 4rpx 0 10rpx;
-		padding: 14rpx 16rpx;
-		border-radius: 14rpx;
+		margin: 6rpx 0 14rpx;
+		padding: 16rpx 18rpx;
+		border-radius: 16rpx;
 		background-color: var(--cxk-accent-soft, rgba(14, 140, 158, 0.08));
 		border: 1rpx solid var(--cxk-chip-border, rgba(14, 116, 144, 0.22));
 	}
 
 	.tools-head {
 		display: flex;
-		align-items: center;
+		align-items: flex-start;
 		justify-content: space-between;
-		gap: 10rpx;
+		gap: 12rpx;
 	}
 
 	.tools-title-wrap {
 		display: flex;
 		align-items: center;
-		gap: 10rpx;
+		flex-wrap: wrap;
+		flex: 1;
+		gap: 8rpx;
 		min-width: 0;
 	}
 
 	.tools-title {
 		font-size: 21rpx;
 		font-weight: 700;
+		line-height: 1.45;
 		color: var(--cxk-accent, #0e7490);
 	}
 
 	.tools-badge {
-		font-size: 18rpx;
-		padding: 2rpx 10rpx;
+		max-width: 100%;
+		overflow: hidden;
+		padding: 3rpx 10rpx;
 		border-radius: 999rpx;
 		background: var(--cxk-surface-elevated, rgba(255, 255, 255, 0.85));
 		color: var(--cxk-text-sub, #3b5978);
+		font-size: 18rpx;
+		line-height: 1.35;
 		font-family: var(--cxk-font-num, inherit);
 		font-variant-numeric: tabular-nums;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 
 	.tools-toggle {
+		padding-top: 2rpx;
 		font-size: 19rpx;
+		line-height: 1.45;
 		color: var(--cxk-text-muted, #647d96);
 		flex-shrink: 0;
 	}
 
 	.tools-list {
-		margin-top: 10rpx;
+		margin-top: 12rpx;
 		display: flex;
 		flex-direction: column;
-		gap: 8rpx;
+		gap: 10rpx;
 	}
 
 	.tool-row {
 		display: flex;
 		align-items: flex-start;
-		gap: 10rpx;
-		padding: 8rpx 10rpx;
-		border-radius: 10rpx;
+		gap: 12rpx;
+		padding: 10rpx 12rpx;
+		border-radius: 12rpx;
 		background: var(--cxk-surface-elevated, rgba(255, 255, 255, 0.84));
 		border: 1rpx solid var(--cxk-surface-border, rgba(14, 116, 144, 0.12));
 	}
@@ -3122,6 +3132,21 @@
 		color: #b45309;
 	}
 
+	[data-texture="abyss"] .tool-state.is-running {
+		background: rgba(56, 189, 248, 0.20);
+		color: #7dd3fc;
+	}
+
+	[data-texture="abyss"] .tool-state.is-done {
+		background: rgba(52, 211, 153, 0.18);
+		color: #6ee7b7;
+	}
+
+	[data-texture="abyss"] .tool-state.is-warn {
+		background: rgba(251, 191, 36, 0.18);
+		color: #fcd34d;
+	}
+
 	.tool-main {
 		flex: 1;
 		min-width: 0;
@@ -3131,7 +3156,7 @@
 		display: flex;
 		align-items: center;
 		flex-wrap: wrap;
-		gap: 6rpx;
+		gap: 8rpx;
 	}
 
 	.tool-label {
@@ -3147,6 +3172,8 @@
 		padding: 1rpx 8rpx;
 		border-radius: 6rpx;
 		max-width: 260rpx;
+		min-width: 0;
+		flex-shrink: 1;
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
@@ -3154,6 +3181,7 @@
 
 	.tool-ms {
 		margin-left: auto;
+		flex-shrink: 0;
 		font-size: 18rpx;
 		color: var(--cxk-text-muted, #647d96);
 		font-family: var(--cxk-font-num, inherit);
@@ -3161,40 +3189,48 @@
 	}
 
 	.tool-summary {
-		margin-top: 4rpx;
+		margin-top: 6rpx;
+		max-width: 100%;
 		font-size: 19rpx;
-		line-height: 1.45;
+		line-height: 1.55;
 		color: var(--cxk-text-sub, #3b5978);
+		display: -webkit-box;
+		-webkit-box-orient: vertical;
+		-webkit-line-clamp: 2;
+		overflow: hidden;
+		text-overflow: ellipsis;
 		word-break: break-all;
 	}
 
 	.sources-block {
-		margin-top: 14rpx;
-		padding: 14rpx 16rpx;
+		margin-top: 16rpx;
+		padding: 16rpx 18rpx;
 		background-color: var(--cxk-surface-sub, #f0f8fb);
 		border: 1rpx solid var(--cxk-surface-border, rgba(14, 116, 144, 0.14));
-		border-radius: 14rpx;
+		border-radius: 16rpx;
 	}
 
 	.sources-title,
 	.actions-title {
 		font-size: 21rpx;
 		font-weight: 700;
+		line-height: 1.4;
 		color: var(--cxk-text-sub, #3b5978);
-		margin-bottom: 10rpx;
+		margin-bottom: 12rpx;
 	}
 
 	.sources-list {
 		display: flex;
 		flex-direction: column;
-		gap: 8rpx;
+		gap: 10rpx;
 	}
 
 	.source-pill {
 		display: flex;
 		align-items: center;
-		gap: 10rpx;
-		padding: 10rpx 12rpx;
+		gap: 12rpx;
+		min-width: 0;
+		padding: 12rpx 14rpx;
 		border-radius: 12rpx;
 		background: var(--cxk-surface-elevated, #ffffff);
 		border: 1rpx solid var(--cxk-surface-border, rgba(14, 116, 144, 0.14));
@@ -3225,17 +3261,23 @@
 	}
 
 	.source-name {
+		display: -webkit-box;
+		-webkit-box-orient: vertical;
+		-webkit-line-clamp: 2;
+		overflow: hidden;
 		font-size: 22rpx;
+		line-height: 1.45;
 		font-weight: 600;
 		color: var(--cxk-text-main, #0f2942);
-		overflow: hidden;
 		text-overflow: ellipsis;
-		white-space: nowrap;
+		word-break: break-all;
 	}
 
 	.source-meta {
-		margin-top: 2rpx;
+		margin-top: 4rpx;
+		min-width: 0;
 		font-size: 18rpx;
+		line-height: 1.4;
 		color: var(--cxk-text-muted, #647d96);
 		overflow: hidden;
 		text-overflow: ellipsis;
@@ -3245,29 +3287,31 @@
 	.source-arrow {
 		font-size: 22rpx;
 		font-weight: 700;
+		line-height: 1.4;
 		color: var(--cxk-accent, #0e7490);
 		flex-shrink: 0;
 	}
 
 	.actions-block {
-		margin-top: 14rpx;
-		padding: 14rpx 16rpx;
+		margin-top: 16rpx;
+		padding: 16rpx 18rpx;
 		background-color: var(--cxk-surface-sub, #f0f8fb);
 		border: 1rpx solid var(--cxk-surface-border, rgba(14, 116, 144, 0.14));
-		border-radius: 14rpx;
+		border-radius: 16rpx;
 	}
 
 	.actions-grid {
 		display: flex;
 		flex-direction: column;
-		gap: 8rpx;
+		gap: 10rpx;
 	}
 
 	.action-chip-card {
 		display: flex;
 		align-items: center;
-		gap: 10rpx;
-		padding: 11rpx 14rpx;
+		gap: 12rpx;
+		min-width: 0;
+		padding: 12rpx 14rpx;
 		border-radius: 12rpx;
 		background: var(--cxk-surface-elevated, #ffffff);
 		border: 1rpx solid var(--cxk-chip-border, rgba(14, 116, 144, 0.22));
@@ -3287,6 +3331,7 @@
 
 	.action-chip-icon {
 		font-size: 26rpx;
+		line-height: 1.35;
 		flex-shrink: 0;
 	}
 
@@ -3298,6 +3343,7 @@
 	.action-chip-label {
 		font-size: 22rpx;
 		font-weight: 700;
+		line-height: 1.4;
 		color: var(--cxk-text-main, #0f2942);
 		overflow: hidden;
 		text-overflow: ellipsis;
@@ -3305,17 +3351,23 @@
 	}
 
 	.action-chip-desc {
-		margin-top: 2rpx;
+		margin-top: 4rpx;
+		max-width: 100%;
 		font-size: 18rpx;
+		line-height: 1.5;
 		color: var(--cxk-text-muted, #647d96);
+		display: -webkit-box;
+		-webkit-box-orient: vertical;
+		-webkit-line-clamp: 2;
 		overflow: hidden;
 		text-overflow: ellipsis;
-		white-space: nowrap;
+		word-break: break-all;
 	}
 
 	.action-chip-arrow {
 		font-size: 24rpx;
 		font-weight: 700;
+		line-height: 1.35;
 		color: var(--cxk-accent, #0e7490);
 		flex-shrink: 0;
 	}
