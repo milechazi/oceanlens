@@ -285,13 +285,18 @@ function deleteUserRows(db, userId, expectedVersion) {
 	if (!current || (expectedVersion !== undefined && current.token_version !== expectedVersion)) {
 		throw new HttpError(CODES.UNAUTHORIZED, '登录已过期，请重新登录', 401)
 	}
+	const actorKey = 'u:' + userId
 	const conflicts = db.prepare(`
 		SELECT (
-			SELECT count(*) FROM checkins WHERE user_id = ? AND actor_key NOT IN ('', ?)
+			SELECT count(*) FROM checkins
+			WHERE (user_id = ? AND actor_key NOT IN ('', ?))
+			   OR (actor_key = ? AND user_id NOT IN ('', ?))
 		) + (
-			SELECT count(*) FROM spot_favorites WHERE user_id = ? AND actor_key NOT IN ('', ?)
+			SELECT count(*) FROM spot_favorites
+			WHERE (user_id = ? AND actor_key NOT IN ('', ?))
+			   OR (actor_key = ? AND user_id NOT IN ('', ?))
 		) AS n
-	`).get(userId, 'u:' + userId, userId, 'u:' + userId)
+	`).get(userId, actorKey, actorKey, userId, userId, actorKey, actorKey, userId)
 	if (conflicts.n) throw relationConflict(conflicts.n)
 
 	archiveAndDeleteAccountData(db, userId)

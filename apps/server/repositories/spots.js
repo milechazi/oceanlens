@@ -297,40 +297,59 @@ function deleteSpotProtected(id) {
 /* ==================== 观察点讲解词（spot_guides） ==================== */
 
 
-function isSpotFavorited(actorKey, spotId) {
+function favoriteOwnershipSql() {
+	return 'actor_key = ? AND spot_id = ? AND (user_id = \'\' OR user_id = ?)'
+}
+
+function isSpotFavorited(actorKey, spotId, userId = '') {
 	if (!actorKey) return false
 	const database = getDb()
 	const row = database
-		.prepare('SELECT id FROM spot_favorites WHERE actor_key = ? AND spot_id = ?')
-		.get(String(actorKey), Number(spotId))
+		.prepare('SELECT id FROM spot_favorites WHERE ' + favoriteOwnershipSql())
+		.get(String(actorKey), Number(spotId), String(userId || ''))
 	return Boolean(row)
 }
 
 function addSpotFavorite({ actorKey, userId = '', deviceId = '', spotId }) {
 	const database = getDb()
-	const spot = getSpotById(spotId, { onlyOnline: true })
+	const normalizedActorKey = String(actorKey || '')
+	const normalizedUserId = String(userId || '')
+	const normalizedSpotId = Number(spotId)
+	const spot = getSpotById(normalizedSpotId, { onlyOnline: true })
 	if (!spot) {
 		throw createHttpError(404, '观察点不存在或已下架', { code: 404 })
+	}
+	const existing = database
+		.prepare('SELECT user_id FROM spot_favorites WHERE actor_key = ? AND spot_id = ?')
+		.get(normalizedActorKey, normalizedSpotId)
+	if (existing && existing.user_id !== '' && existing.user_id !== normalizedUserId) {
+		throw createHttpError(409, '观察点收藏记录归属异常，请联系管理员处理', {
+			code: 409,
+			data: { relatedCount: 1 }
+		})
 	}
 	database
 		.prepare(
 			`INSERT OR IGNORE INTO spot_favorites (actor_key, user_id, device_id, spot_id, created_at)
 			VALUES (?, ?, ?, ?, ?)`
 		)
-		.run(String(actorKey), String(userId || ''), String(deviceId || ''), Number(spotId), Date.now())
-	return { favorited: true, spotId: Number(spotId) }
+		.run(normalizedActorKey, normalizedUserId, String(deviceId || ''), normalizedSpotId, Date.now())
+	return { favorited: true, spotId: normalizedSpotId }
 }
 
-function removeSpotFavorite(actorKey, spotId) {
+function removeSpotFavorite(actorKey, spotId, userId = '') {
 	const database = getDb()
-	const spot = getSpotById(spotId)
+	const normalizedActorKey = String(actorKey || '')
+	const normalizedUserId = String(userId || '')
+	const normalizedSpotId = Number(spotId)
+	const spot = getSpotById(normalizedSpotId)
 	if (!spot) {
 		throw createHttpError(404, '观察点不存在', { code: 404 })
 	}
 	database
-		.prepare('DELETE FROM spot_favorites WHERE actor_key = ? AND spot_id = ?')
-		.run(String(actorKey), Number(spotId))
-	return { favorited: false, spotId: Number(spotId) }
+		.prepare('DELETE FROM spot_favorites WHERE ' + favoriteOwnershipSql())
+		.run(normalizedActorKey, normalizedSpotId, normalizedUserId)
+	return { favorited: false, spotId: normalizedSpotId }
 }
 
 function countSpotCheckins(spotId) {

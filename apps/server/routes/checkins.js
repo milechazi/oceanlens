@@ -111,6 +111,7 @@ async function mine(req, res, ctx) {
 
 	const result = checkinsRepo.listMyCheckins({
 		actorKey: actor.actorKey,
+		userId: actor.userId,
 		page,
 		pageSize
 	})
