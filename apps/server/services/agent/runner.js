@@ -54,7 +54,7 @@ const TOOL_DEFINITIONS = Object.freeze([
 		type: 'function',
 		function: {
 			name: 'generate_tide_checklist',
-			description: '根据指定沿海地点或坐标的实时风力、气温、气象预警与潮汐状态，生成赶海防滑鞋/防晒防风/急救等分项装备清单、安全与保护物种禁捕红线，并附观察点打卡入口卡片',
+			description: '根据指定沿海地点或坐标的实时风力、气温、气象预警与潮汐状态，生成赶海防滑鞋/防晒防风/急救等分项装备清单、安全与保护物种禁捕红线；正常或已知风险附观察点打卡入口卡片，危险或未知海况只保留安全文案与风险状态，不返回导航、打卡或撤离引导动作',
 			parameters: {
 				type: 'object',
 				properties: {
@@ -238,7 +238,7 @@ async function executeTool(toolName, rawArgs = {}, { geoContext = null, signal, 
 				promptText: res.promptText || '',
 				refs: [],
 				sources: [],
-				actions: res.actions || [],
+				actions: appTools.gateCoastalActionsByRisk(res.actions || [], res.riskLevel),
 				checklist: res.checklist || null,
 				riskLevel: res.riskLevel || null
 			}
@@ -307,7 +307,8 @@ async function executeTool(toolName, rawArgs = {}, { geoContext = null, signal, 
 				promptText: res.promptText,
 				refs: [],
 				sources: [],
-				actions: res.actions || []
+				actions: appTools.gateCoastalActionsByRisk(res.actions || [], res.riskLevel),
+				riskLevel: res.riskLevel || null
 			}
 		}
 
@@ -777,6 +778,7 @@ async function runAgentPreflight({
 			extraRefs: [],
 			sources: [],
 			actions: appTools.dedupeActions(passiveActions, 4),
+			riskLevel: null,
 			usedWeb: false
 		}
 	}
@@ -810,6 +812,7 @@ async function runAgentPreflight({
 	const sources = []
 	const allActions = [...passiveActions]
 	const seenSourceUrl = new Set()
+	const coastalRiskLevels = []
 	let usedWeb = false
 
 	for (const item of settled) {
@@ -842,18 +845,22 @@ async function runAgentPreflight({
 			}
 		}
 		if (Array.isArray(res.actions)) allActions.push(...res.actions)
+		if (res.riskLevel) coastalRiskLevels.push(res.riskLevel)
 	}
 
 	const extraKnowledge = knowledgeBlocks.length
 		? AGENT_TOOL_SYSTEM_GUARD + '\n\n' + knowledgeBlocks.join('\n\n')
 		: ''
+	const riskLevel = appTools.selectCoastalRiskLevel(coastalRiskLevels)
 
 	return {
 		toolTrace,
 		extraKnowledge,
 		extraRefs,
 		sources,
-		actions: appTools.dedupeActions(allActions, 5),
+		// 工具自身已过滤，这里再做最终聚合检查：直接意图卡、物种卡与并行工具结果同样不得绕过门禁。
+		actions: appTools.dedupeActions(appTools.gateCoastalActionsByRisk(allActions, riskLevel), 5),
+		riskLevel,
 		usedWeb
 	}
 }
@@ -879,6 +886,7 @@ async function runNativeToolLoop({
 	const toolTrace = []
 	const sources = []
 	const actions = []
+	const coastalRiskLevels = []
 	let rounds = 0
 	let finalReply = ''
 	let capped = false
@@ -910,6 +918,7 @@ async function runNativeToolLoop({
 			toolTrace.push({ callId, tool: name, label, ok: res.ok, durationMs: res.durationMs, summary: res.summary })
 			if (Array.isArray(res.sources)) sources.push(...res.sources)
 			if (Array.isArray(res.actions)) actions.push(...res.actions)
+			if (res.riskLevel) coastalRiskLevels.push(res.riskLevel)
 			history.push({
 				role: 'tool',
 				tool_call_id: callId,
@@ -925,13 +934,15 @@ async function runNativeToolLoop({
 		}
 	}
 
+	const riskLevel = appTools.selectCoastalRiskLevel(coastalRiskLevels)
 	return {
 		reply: finalReply,
 		rounds,
 		capped,
 		toolTrace,
 		sources,
-		actions: appTools.dedupeActions(actions, 5)
+		actions: appTools.dedupeActions(appTools.gateCoastalActionsByRisk(actions, riskLevel), 5),
+		riskLevel
 	}
 }
 
