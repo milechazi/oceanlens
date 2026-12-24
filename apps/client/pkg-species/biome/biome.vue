@@ -307,16 +307,22 @@
 			this.statusBarHeight = (uni.getSystemInfoSync().statusBarHeight || 0)
 			const key = (options && options.key) || 'intertidal'
 			this.biomeKey = String(key)
-			this._listSeq = 0
+			// 单调递增，不在重新 onLoad 时归零，避免与上一轮在途请求撞上同一序号
+			this._listSeq = (this._listSeq || 0) + 1
+			this.loadingMore = false
 			this.loadBiome()
 		},
 		onHide() {
 			// 离开页面停掉群系导览
 			stop()
 		},
-		onUnload() {
-			stop()
-		},
+			onUnload() {
+				// 卸载即淘汰所有在途档案/筛选/加载更多请求；迟到响应不得再写状态或 toast
+				this._listSeq = (this._listSeq || 0) + 1
+				this.loading = false
+				this.loadingMore = false
+				stop()
+			},
 		methods: {
 			/**
 			 * 原声开关。
