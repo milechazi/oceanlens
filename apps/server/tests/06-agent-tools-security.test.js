@@ -482,7 +482,11 @@ test('v4.1 WP23：generate_tide_checklist 在恶劣海况下明确建议取消�
 		assert.ok(res.promptText.includes(snippet), '恶劣海况清单应包含：' + snippet)
 	}
 	assert.ok(!res.promptText.includes('只在干潮前后安全窗口短时活动'), '停止下滩时不得给出可下滩的矛盾建议')
-	assert.equal(res.actions.find((item) => item.routeKey === 'spot_detail').url, '/pkg-checkin/detail/detail?id=1')
+	assert.deepEqual(res.actions.map((item) => item.type), ['sync_scene_location'], '危险海况只保留查看/同步海况等非引流动作')
+	assert.ok(!res.actions.some((item) => item.type === 'open_nav'), '危险海况不得返回外部导航引导')
+	assert.ok(!res.actions.some((item) => item.routeKey === 'spot_detail' || item.routeKey === 'spots_list' || item.routeKey === 'checkin_mine'), '危险海况不得返回 GPS 打卡入口')
+	assert.ok(!res.actions.some((item) => appTools.isRiskyCoastalAction(item)), '危险海况不得返回撤离/避难引导动作')
+	assert.ok(!res.promptText.includes('可点击下方观察点卡片'), '动作已收回时回答要求不得诱导模型声称下方有打卡卡片')
 })
 
 test('v4.1 WP23：generate_tide_checklist 对缺失海况如实降级且不伪造数值，参数白名单严格校验', async (t) => {
@@ -513,7 +517,9 @@ test('v4.1 WP23：generate_tide_checklist 对缺失海况如实降级且不伪�
 	assert.ok(!/\d+℃/.test(res.promptText), '实时天气缺失时不得出现编造的气温数值')
 	assert.ok(!/\d+级/.test(res.promptText), '实时天气缺失时不得出现编造的风力等级')
 	assert.equal(res.checklist.gear.length >= 5, true)
-	assert.equal(res.actions.find((item) => item.routeKey === 'spot_detail').id, 'nav:spot_detail:9')
+	assert.deepEqual(res.actions.map((item) => item.type), ['sync_scene_location'], '未知海况只保留查看/同步海况等非引流动作')
+	assert.ok(!res.actions.some((item) => item.type === 'open_nav' || item.routeKey === 'spot_detail'), '未知海况不得返回导航或 GPS 打卡入口')
+	assert.ok(!res.promptText.includes('可点击下方观察点卡片'), '未知海况回答要求不得再引导点击已被门禁收回的卡片')
 
 	// 参数白名单与范围校验：缺失地点、非法坐标/类型、未知字段、占位 (0,0) 全部拒绝。
 	for (const badArgs of [
@@ -536,6 +542,429 @@ test('v4.1 WP23：generate_tide_checklist 对缺失海况如实降级且不伪�
 	const tooLong = await runner.executeTool('generate_tide_checklist', { place: '海'.repeat(41) })
 	assert.equal(tooLong.ok, false)
 	assert.match(tooLong.summary, /最长 40 字/)
+})
+
+test('v4.3 海况动作门禁：危险/未知不放行，正常与 caution 不误伤，风险状态和安全文案保留', async (t) => {
+	await startServer(t)
+	speciesKb.refreshIndex()
+	const ecoScene = require('../services/eco-scene')
+	const clearNow = { text: '晴', temp: '24', feelsLike: '25', windDir: '东南风', windScale: '3', humidity: '65', vis: '15' }
+	const fixtures = {
+		stop: {
+			now: { text: '大雨', temp: '18', feelsLike: '16', windDir: '东北风', windScale: '8', humidity: '92', vis: '3' },
+			warnings: [{ title: '台风红色预警', typeName: '台风', level: '红色' }],
+			suitability: { level: 'danger', label: '海况不佳 · 切勿下滩涂', summary: '当前海风达 8 级，请勿进入礁石区与泥滩。', inLowTideWindow: false, isNight: false }
+		},
+		unknown: {
+			now: null,
+			warnings: [],
+			suitability: { level: 'unknown', label: '海况数据暂缺', summary: '暂未获取到实时天气与海风数据，请先核实。', inLowTideWindow: false, isNight: false }
+		},
+		caution: {
+			now: { text: '多云', temp: '27', feelsLike: '28', windDir: '东北风', windScale: '4-5', humidity: '75', vis: '10' },
+			warnings: [],
+			suitability: { level: 'caution', label: '海风偏大 · 谨慎观测', summary: '建议优先选择高处栈道。', inLowTideWindow: false, isNight: false }
+		},
+		go: {
+			now: clearNow,
+			warnings: [],
+			suitability: { level: 'optimal', label: '退潮窗口 · 适宜潮间带观测', summary: '干潮前后是适合岸线观察的窗口。', inLowTideWindow: true, isNight: false }
+		}
+	}
+	let current = fixtures.stop
+	t.mock.method(ecoScene, 'buildCoastalContext', async () => mockCoastalSnapshot(current))
+	const locationArgs = { place: '平潭坛南湾', lat: 25.456, lng: 119.774, spotId: 9 }
+
+	for (const [name, expectedRisk, restricted] of [
+		['stop', 'stop', true],
+		['unknown', 'unknown', true],
+		['caution', 'caution', false],
+		['go', 'go', false]
+	]) {
+		current = fixtures[name]
+		const weather = await runner.executeTool('get_coastal_weather_tide', locationArgs)
+		assert.equal(weather.ok, true, name + '：天气工具应正常返回')
+		assert.equal(weather.riskLevel, expectedRisk, name + '：实时海况工具应返回结构化风险等级')
+		const checklist = await runner.executeTool('generate_tide_checklist', locationArgs)
+		assert.equal(checklist.ok, true, name + '：清单工具应正常返回')
+		assert.equal(checklist.riskLevel, expectedRisk, name + '：清单工具应保留原有风险分级')
+		assert.ok(checklist.checklist.gear.length >= 5 && checklist.checklist.safety.length >= 4 && checklist.checklist.redlines.length === 3, name + '：装备/安全文案/保护红线必须保留')
+		assert.ok(checklist.promptText.includes('二、安全红线'), name + '：安全文案必须仍送入模型')
+
+		for (const result of [weather, checklist]) {
+			if (restricted) {
+				assert.deepEqual(result.actions.map((item) => item.type), ['sync_scene_location'], name + '：只保留查看/同步海况动作')
+				assert.ok(!result.actions.some((item) => appTools.isRiskyCoastalAction(item)), name + '：不得包含导航、GPS 打卡或撤离引导')
+			} else {
+				assert.equal(result.actions.length, 3, name + '：正常/已知风险不得误删动作')
+				assert.deepEqual(result.actions.map((item) => item.type), ['sync_scene_location', 'open_nav', 'app_navigate'])
+				assert.ok(result.actions.some((item) => item.routeKey === 'spot_detail' && item.label.includes('GPS 打卡')), name + '：应保留观察点打卡卡')
+			}
+		}
+		if (restricted) {
+			assert.ok(!checklist.promptText.includes('并提醒用户可点击下方观察点卡片'), name + '：收回卡片后不得要求模型引导点击')
+			assert.ok(checklist.promptText.includes('当前风险等级不提供导航、GPS 打卡或撤离引导类动作'), name + '：应明确告知模型不能再推荐这些动作')
+		} else {
+			assert.ok(checklist.promptText.includes('并提醒用户可点击下方观察点卡片查看详情与打卡'), name + '：正常/已知风险保留原有可用入口说明')
+		}
+	}
+
+	// 直接调用组合工具时，嵌套 conditions 中的结构化风险状态同样不得被过滤掉。
+	current = fixtures.stop
+	const directDanger = await appTools.generateTideChecklist(locationArgs)
+	assert.equal(directDanger.riskLevel, 'stop')
+	assert.equal(directDanger.conditions.riskLevel, 'stop')
+	assert.equal(directDanger.actions.some((item) => item.type === 'open_nav'), false)
+	assert.ok(directDanger.promptText.includes('停止下滩（首要红线）'), '危险文案保留')
+	current = fixtures.unknown
+	const directUnknown = await appTools.generateTideChecklist(locationArgs)
+	assert.equal(directUnknown.riskLevel, 'unknown')
+	assert.equal(directUnknown.conditions.riskLevel, 'unknown')
+	assert.ok(directUnknown.promptText.includes('海况不明') && directUnknown.promptText.includes('暂缓下滩处理'), '未知文案保留')
+
+	// 动作分类单测：即便候选联动新增了撤离引导类型，危险/未知也不得放行；信息类动作不扩大封锁。
+	const syntheticActions = [
+		{ id: 'nav', type: 'open_nav' },
+		{ id: 'gps', type: 'app_navigate', routeKey: 'spot_detail' },
+		{ id: 'spots', type: 'app_navigate', routeKey: 'spots_list' },
+		{ id: 'history', type: 'app_navigate', routeKey: 'checkin_mine' },
+		{ id: 'evac1', type: 'evacuation_guide' },
+		{ id: 'evac2', type: 'app_navigate', routeKey: 'shelter_route' },
+		{ id: 'evac3', type: 'relocation_guide' },
+		{ id: 'evac4', type: 'emergency_evacuation' },
+		{ id: 'evac5', type: 'open_url', url: 'https://example.gov.cn/evac', label: '立即查看撤离路线' },
+		{ id: 'sync', type: 'sync_scene_location' },
+		{ id: 'scene', type: 'app_navigate', routeKey: 'scene' },
+		{ id: 'species', type: 'app_navigate', routeKey: 'species_detail' },
+		{ id: 'article', type: 'app_navigate', routeKey: 'article_detail' },
+		{ id: 'info', type: 'open_url', url: 'https://example.gov.cn/warning', label: '查看官方预警信息' }
+	]
+	const informationalIds = ['sync', 'scene', 'species', 'article', 'info']
+	for (const level of ['stop', 'danger', 'unknown']) {
+		assert.equal(appTools.isRestrictedCoastalRisk(level), true)
+		const allowed = appTools.gateCoastalActionsByRisk(syntheticActions, level)
+		assert.deepEqual(allowed.map((item) => item.id), informationalIds, level + '：仅移除导航/打卡/撤离引导类动作')
+		assert.notEqual(allowed, syntheticActions, '门禁返回新数组，不修改原动作列表')
+	}
+	for (const level of ['caution', 'go', 'good', 'optimal', null, '']) {
+		assert.equal(appTools.isRestrictedCoastalRisk(level), false, String(level) + '：不得扩大为阻断状态')
+		assert.deepEqual(appTools.gateCoastalActionsByRisk(syntheticActions, level).map((item) => item.id), syntheticActions.map((item) => item.id))
+	}
+	assert.equal(appTools.selectCoastalRiskLevel(['go', 'caution']), 'caution')
+	assert.equal(appTools.selectCoastalRiskLevel(['caution', 'unknown']), 'unknown')
+	assert.equal(appTools.selectCoastalRiskLevel(['unknown', 'stop']), 'stop')
+	assert.equal(appTools.selectCoastalRiskLevel([]), null)
+	// 风险不能只看上游 suitability.level：风级/预警升级仍要正确进入 stop；缺字段才是 unknown。
+	assert.equal(appTools.deriveCoastalRiskLevel({ now: { text: '多云', windScale: '8' }, suitability: { level: 'caution' } }), 'stop', '8级风即使上游仍标 caution 也不得放行')
+	assert.equal(appTools.deriveCoastalRiskLevel({ now: { text: '多云', windScale: '3', isNight: true }, suitability: { level: 'caution' } }), 'caution', '夜间已知风险只保守提示，不扩大为强阻断')
+	assert.equal(appTools.deriveCoastalRiskLevel({ now: { text: '多云', windScale: '3' }, suitability: {} }), 'unknown', '缺失适宜度必须视为未知')
+})
+
+test('v4.3 海况动作门禁：直接意图卡与原生多轮聚合不能绕过，已知风险保留入口', async (t) => {
+	await startServer(t)
+	speciesKb.refreshIndex()
+	const ecoScene = require('../services/eco-scene')
+	let current = mockCoastalSnapshot({
+		now: { text: '大雨', temp: '18', feelsLike: '16', windDir: '东北风', windScale: '8', humidity: '92', vis: '3' },
+		warnings: [{ title: '台风红色预警', typeName: '台风', level: '红色' }],
+		suitability: { level: 'danger', label: '海况不佳 · 切勿下滩涂', summary: '请勿进入礁石区与泥滩。', inLowTideWindow: false, isNight: false }
+	})
+	t.mock.method(ecoScene, 'buildCoastalContext', async () => current)
+	const question = '去平潭赶海要注意什么安全？去哪打卡？顺便打开拍照识图入口'
+	assert.deepEqual(runner.planIntentTools(question).map((item) => item.tool), ['generate_tide_checklist'])
+
+	const danger = await runner.runAgentPreflight({ userQuestion: question })
+	assert.equal(danger.riskLevel, 'stop')
+	assert.equal(danger.toolTrace.length, 1)
+	assert.ok(danger.actions.some((item) => item.routeKey === 'identify'), '非引流的信息/识物入口应保留')
+	assert.ok(danger.actions.some((item) => item.type === 'sync_scene_location'), '看实时海况的信息动作应保留')
+	assert.ok(!danger.actions.some((item) => appTools.isRiskyCoastalAction(item)), '直接意图生成的 spots_list/checkin 等动作也必须被最终门禁收回')
+	assert.ok(!danger.actions.some((item) => item.routeKey === 'spots_list' || item.routeKey === 'spot_detail'), '最终动作中不得出现 GPS 打卡入口')
+	assert.ok(danger.extraKnowledge.includes('停止下滩（首要红线）') && danger.extraKnowledge.includes('建议取消下滩'), '最终模型知识块仍应保留危险安全文案与结构化风险说明')
+	assert.ok(!danger.extraKnowledge.includes('可点击下方观察点卡片'), '最终知识块不得要求点击已收回的卡片')
+
+	current = mockCoastalSnapshot({
+		now: { text: '多云', temp: '27', feelsLike: '28', windDir: '东北风', windScale: '4-5', humidity: '75', vis: '10' },
+		suitability: { level: 'caution', label: '海风偏大 · 谨慎观测', summary: '建议优先选择高处栈道。', inLowTideWindow: false, isNight: false }
+	})
+	const caution = await runner.runAgentPreflight({ userQuestion: question })
+	assert.equal(caution.riskLevel, 'caution')
+	assert.ok(caution.actions.some((item) => item.routeKey === 'spots_list'), 'caution 是已知风险，直接意图卡不应被误删')
+	assert.ok(caution.actions.some((item) => item.type === 'open_nav') && caution.actions.some((item) => item.routeKey === 'spot_detail'), 'caution 下导航与观察点卡仍应保留')
+	assert.ok(caution.extraKnowledge.includes('并提醒用户可点击下方观察点卡片查看详情与打卡'))
+
+	// 原生多轮聚合：第一轮先产生一个 open_nav，随后同一轮/后续轮工具确认 stop，最终也不得透出早先的引流卡。
+	t.mock.method(appTools, 'searchNearbyCoastalSpots', async () => ({
+		ok: true,
+		summary: '周边海岸观察点',
+		promptText: '周边观察点资料',
+		refs: [],
+		actions: [appTools.sanitizeClientAction({ type: 'open_nav', lat: 25.456, lng: 119.774, name: '坛南湾' })]
+	}))
+	t.mock.method(appTools, 'getCoastalWeatherAndTide', async () => ({
+		ok: true,
+		cached: false,
+		summary: '危险海况',
+		promptText: '综合风险：危险，建议取消下滩。',
+		riskLevel: 'stop',
+		actions: [
+			appTools.sanitizeClientAction({ type: 'sync_scene_location', lat: 25.456, lng: 119.774, name: '坛南湾' }),
+			appTools.sanitizeClientAction({ type: 'open_nav', lat: 25.456, lng: 119.774, name: '坛南湾' }),
+			appTools.sanitizeClientAction({ type: 'app_navigate', routeKey: 'spot_detail', id: 9, label: '去坛南湾 GPS 打卡' })
+		]
+	}))
+	const native = await runner.runNativeToolLoop({
+		maxRounds: 1,
+		messages: [{ role: 'user', content: '先看周边再去平潭赶海，安全吗？' }],
+		invokeModel: async ({ round }) => round === 1
+			? {
+				tool_calls: [
+					{ id: 'call_nearby', type: 'function', function: { name: 'search_nearby_spots', arguments: JSON.stringify({ keyword: '海滩|湿地|礁石', region: '平潭' }) } },
+					{ id: 'call_weather', type: 'function', function: { name: 'get_coastal_weather_tide', arguments: JSON.stringify({ place: '平潭坛南湾', lat: 25.456, lng: 119.774 }) } }
+				]
+			}
+			: { content: '请以工具返回的安全文案为准。' }
+	})
+	assert.equal(native.riskLevel, 'stop')
+	assert.deepEqual(native.toolTrace.map((item) => item.tool), ['search_nearby_spots', 'get_coastal_weather_tide'], '两个工具都应实际执行，不能靠跳过天气工具规避')
+	assert.ok(native.actions.some((item) => item.type === 'sync_scene_location'), '原生循环仍保留信息类动作')
+	assert.ok(!native.actions.some((item) => appTools.isRiskyCoastalAction(item)), '后续工具确认危险后，先前工具/直接动作产生的导航、打卡、撤离引导均应被最终收回')
+})
+
+test('v4.3 复审：海况清单查询失败或抛错时按 unknown 门禁，直接打卡意图被收回且保留只读/安全入口', async (t) => {
+	await startServer(t)
+	speciesKb.refreshIndex()
+	let mode = 'throw'
+	t.mock.method(appTools, 'generateTideChecklist', async () => {
+		if (mode === 'throw') throw new Error('mock coastal upstream timeout')
+		return {
+			ok: false,
+			cached: false,
+			degraded: true,
+			summary: '实时海况服务暂不可用',
+			promptText: '',
+			riskLevel: null,
+			actions: [
+				appTools.sanitizeClientAction({ type: 'open_nav', lat: 25.456, lng: 119.774, name: '坛南湾' }),
+				appTools.sanitizeClientAction({ type: 'app_navigate', routeKey: 'spot_detail', id: 9, label: '去坛南湾 GPS 打卡' })
+			]
+		}
+	})
+	const question = '去平潭赶海要注意什么安全？查看我的打卡记录，顺便打开拍照识图入口'
+	assert.deepEqual(runner.planIntentTools(question).map((item) => item.tool), ['generate_tide_checklist'])
+	assert.deepEqual(appTools.detectDirectAppActions(question).map((item) => item.routeKey), ['identify', 'checkin_mine'])
+
+	const thrown = await runner.runAgentPreflight({ userQuestion: question })
+	assert.equal(thrown.riskLevel, 'unknown', '清单工具抛错也必须把本次回复标为未知海况')
+	assert.equal(thrown.toolTrace.length, 1)
+	assert.equal(thrown.toolTrace[0].tool, 'generate_tide_checklist')
+	assert.equal(thrown.toolTrace[0].ok, false)
+	assert.deepEqual(thrown.actions.map((item) => item.routeKey), ['identify'], '抛错后直接意图的 GPS 打卡历史入口应被收回，只保留拍照识物等只读入口')
+	assert.ok(!thrown.actions.some((item) => appTools.isRiskyCoastalAction(item)))
+	for (const snippet of ['未取得有效判定', '海况未知', '暂缓下滩', '不提供导航、GPS 打卡或撤离引导类动作']) {
+		assert.ok(thrown.extraKnowledge.includes(snippet), '失败时应保留明确的未知海况安全提示：' + snippet)
+	}
+
+	mode = 'return-failure'
+	const failed = await runner.runAgentPreflight({ userQuestion: question })
+	assert.equal(failed.riskLevel, 'unknown', '工具返回 ok:false/空 riskLevel 仍按未知处理')
+	assert.equal(failed.toolTrace[0].ok, false)
+	assert.deepEqual(failed.actions.map((item) => item.routeKey), ['identify'], '失败结果即便夹带导航/打卡动作也应通过 unknown 门禁剔除')
+	assert.ok(!failed.actions.some((item) => item.type === 'open_nav' || item.routeKey === 'spot_detail' || item.routeKey === 'checkin_mine'))
+	assert.ok(failed.extraKnowledge.includes('海况核查未取得有效判定'), 'ok:false 且无有效提示时补入只读安全提示')
+
+	const failedTool = await runner.executeTool('generate_tide_checklist', { place: '平潭坛南湾' })
+	assert.equal(failedTool.ok, false)
+	assert.equal(failedTool.riskLevel, 'unknown')
+	assert.ok(failedTool.promptText.includes('未取得有效判定') && failedTool.promptText.includes('暂缓下滩'))
+	assert.deepEqual(failedTool.actions, [], '工具出口自身也按 unknown 收回失败结果中的动作')
+	t.mock.method(appTools, 'getCoastalWeatherAndTide', async () => ({
+		ok: false,
+		summary: '实况查询暂不可用',
+		promptText: '',
+		riskLevel: null,
+		actions: [appTools.sanitizeClientAction({ type: 'open_nav', lat: 25.456, lng: 119.774, name: '坛南湾' })]
+	}))
+	const failedWeather = await runner.executeTool('get_coastal_weather_tide', { place: '平潭坛南湾', lat: 25.456, lng: 119.774 })
+	assert.equal(failedWeather.ok, false)
+	assert.equal(failedWeather.riskLevel, 'unknown', '实时海况工具返回失败/空风险时同样必须降为 unknown')
+	assert.ok(failedWeather.promptText.includes('未取得有效判定'))
+	assert.deepEqual(failedWeather.actions, [], '实时海况失败结果中夹带的导航动作也不能透出')
+
+	// 反例对照：未请求任何海况工具的普通打卡/识图问答不扩大拦截。
+	const ordinary = await runner.runAgentPreflight({ userQuestion: '查看我的打卡记录，顺便打开拍照识图入口' })
+	assert.equal(ordinary.riskLevel, null)
+	assert.deepEqual(ordinary.toolTrace, [])
+	assert.deepEqual(ordinary.actions.map((item) => item.routeKey), ['identify', 'checkin_mine'], '未请求海况的普通问答原有入口必须保留')
+})
+
+test('v4.3 复审：原生跨轮先导航后海况核查失败按 unknown 收回；并行已有 stop 仍保持优先', async (t) => {
+	await startServer(t)
+	speciesKb.refreshIndex()
+	t.mock.method(appTools, 'searchNearbyCoastalSpots', async () => ({
+		ok: true,
+		summary: '周边海岸观察点',
+		promptText: '周边观察点资料',
+		refs: [],
+		actions: [
+			appTools.sanitizeClientAction({ type: 'sync_scene_location', lat: 25.456, lng: 119.774, name: '坛南湾' }),
+			appTools.sanitizeClientAction({ type: 'open_nav', lat: 25.456, lng: 119.774, name: '坛南湾' })
+		]
+	}))
+	let mode = 'throw'
+	t.mock.method(appTools, 'generateTideChecklist', async () => {
+		if (mode === 'throw') throw new Error('mock checklist verification failure')
+		return { ok: false, summary: '海况评估未完成', promptText: '', riskLevel: undefined, actions: [] }
+	})
+	t.mock.method(appTools, 'getCoastalWeatherAndTide', async () => ({
+		ok: true,
+		cached: false,
+		summary: '危险海况',
+		promptText: '已取得可信判定：建议取消下滩。',
+		riskLevel: 'stop',
+		actions: [
+			appTools.sanitizeClientAction({ type: 'sync_scene_location', lat: 25.456, lng: 119.774, name: '坛南湾' }),
+			appTools.sanitizeClientAction({ type: 'open_nav', lat: 25.456, lng: 119.774, name: '坛南湾' })
+		]
+	}))
+	const call = (id, name, args) => ({ id, type: 'function', function: { name, arguments: JSON.stringify(args) } })
+	const captured = []
+
+	// 第一轮 search_nearby_spots 产生 open_nav；第二轮清单工具抛错，未取得有效判定。
+	const unknownNative = await runner.runNativeToolLoop({
+		maxRounds: 2,
+		messages: [{ role: 'user', content: '先去周边看海，再查平潭赶海安全吗？' }],
+		invokeModel: async ({ round, messages }) => {
+			captured.push(messages.map((item) => Object.assign({}, item)))
+			if (round === 1) return { tool_calls: [call('near_1', 'search_nearby_spots', { keyword: '海滩', region: '平潭' })] }
+			if (round === 2) return { tool_calls: [call('check_1', 'generate_tide_checklist', { place: '平潭坛南湾', lat: 25.456, lng: 119.774 })] }
+			return { content: '海况暂未核实，请按未知处理。' }
+		}
+	})
+	assert.equal(unknownNative.riskLevel, 'unknown')
+	assert.deepEqual(unknownNative.toolTrace.map((item) => [item.tool, item.ok]), [['search_nearby_spots', true], ['generate_tide_checklist', false]])
+	assert.deepEqual(unknownNative.actions.map((item) => item.type), ['sync_scene_location'], '跨轮先产生的 open_nav 必须被最终 unknown 门禁收回，只读同步海况保留')
+	assert.ok(!unknownNative.actions.some((item) => appTools.isRiskyCoastalAction(item)))
+	const finalHistory = captured[captured.length - 1]
+	const failedToolMessage = finalHistory.find((item) => item.role === 'tool' && item.name === 'generate_tide_checklist')
+	assert.ok(failedToolMessage, '失败结果仍应回传模型，不能静默跳过')
+	assert.ok(failedToolMessage.content.includes('未取得有效判定') && failedToolMessage.content.includes('暂缓下滩'), '原生链路模型上下文必须带上未知海况安全提示')
+
+	// 若同一轮另一工具已取得可信 stop，与失败/空风险聚合时仍以 stop 为准。
+	mode = 'return-failure'
+	const stopNative = await runner.runNativeToolLoop({
+		maxRounds: 2,
+		messages: [{ role: 'user', content: '先看周边，再同时确认海况和赶海清单。' }],
+		invokeModel: async ({ round }) => {
+			if (round === 1) return { tool_calls: [call('near_2', 'search_nearby_spots', { keyword: '海滩', region: '平潭' })] }
+			if (round === 2) {
+				return {
+					tool_calls: [
+						call('weather_2', 'get_coastal_weather_tide', { place: '平潭坛南湾', lat: 25.456, lng: 119.774 }),
+						call('check_2', 'generate_tide_checklist', { place: '平潭坛南湾', lat: 25.456, lng: 119.774 })
+					]
+				}
+			}
+			return { content: '请停止下滩。' }
+		}
+	})
+	assert.equal(stopNative.riskLevel, 'stop', 'unknown 不得覆盖已有的可信 stop')
+	assert.deepEqual(stopNative.toolTrace.map((item) => [item.tool, item.ok]), [['search_nearby_spots', true], ['get_coastal_weather_tide', true], ['generate_tide_checklist', false]])
+	assert.deepEqual(stopNative.actions.map((item) => item.type), ['sync_scene_location'])
+})
+
+test('v4.3 复审：风力缺失或不可解析返回 unknown，不当作 0 级；已知危险不降级', () => {
+	const validWinds = [
+		[0, 0], ['0', 0], ['0.0', 0], ['0级', 0], ['无风', 0], ['0-1', 1], ['0～1级', 1],
+		['3', 3], ['3-4', 4], ['4～5', 5], ['≤3', 3], ['<=4级', 4], ['3至4级', 4], ['16.5', 16.5]
+	]
+	for (const [raw, expected] of validWinds) assert.equal(appTools.parseWindScaleMax(raw), expected, '可信风力应正确解析：' + String(raw))
+	const invalidWinds = [null, undefined, '', '   ', '未知', '暂无', 'N/A', '--', '微风', 'abc3', '3abc', '-1', '18', '4-3', '3-4-5', 'NaN', NaN, Infinity, -1, true, false, [], {}]
+	for (const raw of invalidWinds) assert.equal(appTools.parseWindScaleMax(raw), null, '缺失/不可解析风力不得回退成 0：' + String(raw))
+
+	const sunny = { text: '晴', temp: '24', feelsLike: '25', windDir: '东南风' }
+	const optimal = { level: 'optimal', label: '退潮窗口 · 适宜潮间带观测' }
+	for (const raw of [undefined, null, '', '  ', '未知', 'N/A', '--', 'abc3', '18', '4-3', NaN, Infinity, true, []]) {
+		const now = Object.assign({}, sunny, raw === undefined ? {} : { windScale: raw })
+		assert.equal(appTools.deriveCoastalRiskLevel({ now, suitability: optimal }), 'unknown', '晴天+上游 optimal，但风力缺失/非法必须 unknown：' + String(raw))
+	}
+	for (const raw of ['0', 0, '0级', '无风', '0-1']) {
+		assert.equal(appTools.deriveCoastalRiskLevel({ now: Object.assign({}, sunny, { windScale: raw }), suitability: optimal }), 'go', '真实零级/可信微风资料可正常 go：' + String(raw))
+	}
+	// 已知危险证据优先于缺失风力：上游 danger、暴雨强对流或高等级预警仍为 stop。
+	assert.equal(appTools.deriveCoastalRiskLevel({ now: { text: '晴', windScale: '' }, suitability: { level: 'danger' } }), 'stop')
+	assert.equal(appTools.deriveCoastalRiskLevel({ now: { text: '暴雨', windScale: '未知' }, suitability: { level: 'good' } }), 'stop')
+	assert.equal(appTools.deriveCoastalRiskLevel({ now: { text: '晴', windScale: '' }, suitability: { level: 'caution' }, warnings: [{ title: '台风红色预警', typeName: '台风', level: '红色' }] }), 'stop')
+	assert.equal(appTools.deriveCoastalRiskLevel({ now: { text: '晴', windScale: '8' }, suitability: { level: 'good' } }), 'stop')
+	assert.equal(appTools.deriveCoastalRiskLevel({ now: { text: '晴', windScale: '8' }, suitability: { level: 'unknown' } }), 'stop', '即使上游适宜度未知，已核实的 8 级风仍是明确危险')
+	assert.equal(appTools.deriveCoastalRiskLevel({ now: { text: '晴', windScale: '' }, suitability: { level: 'unknown' }, warnings: [{ title: '台风橙色预警', typeName: '台风', level: '橙色' }] }), 'stop', '高等级预警是已知危险，不能降成 unknown')
+	assert.equal(appTools.deriveCoastalRiskLevel({ now: { text: '晴' }, suitability: { level: 'caution' } }), 'unknown', '缺失风力时即使上游已有 caution 也不能在未核实风力的情况下放行')
+})
+
+test('v4.3 复审：清单/实时海况工具对缺失和非法风力输出 unknown 安全提示，真实零级风保留正常动作', async (t) => {
+	await startServer(t)
+	speciesKb.refreshIndex()
+	const ecoScene = require('../services/eco-scene')
+	const baseNow = { text: '晴', temp: '24', feelsLike: '25', windDir: '东南风', humidity: '65', vis: '15' }
+	const baseSuit = { level: 'optimal', label: '退潮窗口 · 适宜潮间带观测', summary: '阳光充足、风力平稳。', inLowTideWindow: true, isNight: false }
+	const tideTable = [
+		{ type: 'L', fxTime: '2026-12-23T18:00+08:00', height: '0.7' },
+		{ type: 'H', fxTime: '2026-12-24T00:00+08:00', height: '3.2' }
+	]
+	let current = { now: baseNow, suitability: baseSuit, tideTable }
+	t.mock.method(ecoScene, 'buildCoastalContext', async () => mockCoastalSnapshot(current))
+	const args = { place: '平潭坛南湾', lat: 25.456, lng: 119.774, spotId: 9 }
+
+	for (const [label, windScale] of [['缺失', undefined], ['空串', ''], ['不可解析', 'N/A'], ['越界', '18']]) {
+		current = { now: Object.assign({}, baseNow, windScale === undefined ? {} : { windScale }), suitability: baseSuit, tideTable }
+		const weather = await runner.executeTool('get_coastal_weather_tide', args)
+		assert.equal(weather.ok, true, label + '：天气实况本身可返回，但风险判定应未知')
+		assert.equal(weather.riskLevel, 'unknown', label + '：实时海况必须 unknown')
+		assert.ok(weather.promptText.includes('风力资料暂缺'), label + '：实时海况提示应标注风力资料暂缺')
+		assert.deepEqual(weather.actions.map((item) => item.type), ['sync_scene_location'], label + '：实时海况工具收回导航/打卡动作')
+
+		const checklist = await runner.executeTool('generate_tide_checklist', args)
+		assert.equal(checklist.ok, true)
+		assert.equal(checklist.riskLevel, 'unknown', label + '：清单必须 unknown')
+		assert.equal(checklist.degraded, true, label + '：风险资料不完整应标记降级')
+		assert.ok(checklist.promptText.includes('风力资料暂缺'), label + '：清单应明确风力资料暂缺')
+		assert.ok(checklist.promptText.includes('综合风险判定：海况未知 · 暂勿下滩'), label + '：必须输出未知/暂勿下滩风险文案')
+		assert.ok(checklist.promptText.includes('海况不明') && checklist.promptText.includes('暂缓下滩处理'), label + '：保留原有未知安全红线')
+		assert.ok(!checklist.promptText.includes('0级'), label + '：缺失/非法风力绝不能被重写为 0 级')
+		assert.ok(!checklist.promptText.includes('可择机赶海') && !checklist.promptText.includes('并提醒用户可点击下方观察点卡片'), label + '：不能给出可赶海/打卡引导')
+		assert.deepEqual(checklist.actions.map((item) => item.type), ['sync_scene_location'])
+		assert.ok(!checklist.actions.some((item) => appTools.isRiskyCoastalAction(item)))
+	}
+
+	// 真实零级风：0 / '0' 都是有效低风资料，晴天 optimal 应保持 go 与正常动作，不能与缺失混同。
+	for (const windScale of ['0', 0]) {
+		current = { now: Object.assign({}, baseNow, { windScale }), suitability: baseSuit, tideTable }
+		const weather = await runner.executeTool('get_coastal_weather_tide', args)
+		assert.equal(weather.riskLevel, 'go', String(windScale) + '：真实零级风风险应正常 go')
+		assert.ok(weather.promptText.includes('东南风 0级'), '真实零级风应在实况中如实显示 0 级')
+		assert.equal(weather.actions.length, 3)
+		const checklist = await runner.executeTool('generate_tide_checklist', args)
+		assert.equal(checklist.riskLevel, 'go', String(windScale) + '：清单真实零级风风险 go')
+		assert.equal(checklist.degraded, false, String(windScale) + '：资料完整且真实零级风不应误标降级')
+		assert.ok(checklist.promptText.includes('综合风险判定：可择机赶海 · 仍须守潮汐红线'))
+		assert.ok(checklist.promptText.includes('东南风 0级'))
+		assert.ok(!checklist.promptText.includes('风力资料暂缺') && !checklist.promptText.includes('暂勿下滩'))
+		assert.equal(checklist.actions.length, 3)
+		assert.ok(checklist.actions.some((item) => item.type === 'open_nav') && checklist.actions.some((item) => item.routeKey === 'spot_detail'))
+	}
+
+	// 缺风力但仍存在明确的危险证据（上游 danger 或暴雨），仍保留 stop 与安全/撤离文案。
+	current = {
+		now: Object.assign({}, baseNow, { text: '暴雨', temp: '18' }),
+		suitability: { level: 'danger', label: '海况不佳 · 切勿下滩涂', summary: '强降雨危险。', inLowTideWindow: false, isNight: false },
+		tideTable
+	}
+	const danger = await runner.executeTool('generate_tide_checklist', args)
+	assert.equal(danger.riskLevel, 'stop', '缺失风力不得把上游已知 danger/暴雨降成未知或正常')
+	assert.equal(danger.degraded, true, '缺失风力仍应标明资料降级，即使已有危险结论')
+	assert.ok(danger.promptText.includes('建议取消下滩') && danger.promptText.includes('停止下滩（首要红线）'))
+	assert.ok(danger.promptText.includes('风力资料暂缺'))
+	assert.deepEqual(danger.actions.map((item) => item.type), ['sync_scene_location'])
 })
 
 test('v4.1 WP23：新增工具契约完整，Q9/Q10 虚构票务与虚构物种仍零误触发', async (t) => {
