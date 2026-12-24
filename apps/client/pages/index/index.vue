@@ -1512,6 +1512,8 @@
 	/* 默认首页停留在顶部时，首批瀑布流卡片先停在首帧（不提前空转）；滚入视口后移除该类 */
 	.feed-card.feed-reveal-wait {
 		animation-play-state: paused;
+		/* 等待态仍是透明首帧：在视口观察/滚动复查放行前禁止点击，避免点到看不见的卡片 */
+		pointer-events: none;
 	}
 
 	.cover-img {

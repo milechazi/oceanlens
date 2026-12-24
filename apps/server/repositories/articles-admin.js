@@ -81,12 +81,25 @@ function getArticleAdminById(id) {
 	return mapArticleRow(row)
 }
 
+/** 为留空 slug 生成稳定且不与其他文章冲突的标识（创建与更新共用）。 */
+function generateUniqueArticleSlug(database, articleId, now = Date.now()) {
+	const base = `article-${Number(articleId)}-${Number(now)}`
+	let candidate = base
+	let suffix = 1
+	const existsStmt = database.prepare('SELECT 1 AS hit FROM articles WHERE slug = ? AND id <> ? LIMIT 1')
+	while (existsStmt.get(candidate, Number(articleId))) {
+		suffix += 1
+		candidate = `${base}-${suffix}`
+	}
+	return candidate
+}
+
 function createArticleAdmin(data) {
 	const database = getDb()
 	const now = Date.now()
 	const maxRow = database.prepare('SELECT COALESCE(MAX(id), 0) AS m FROM articles').get()
 	const nextId = data.id ? Number(data.id) : Number(maxRow && maxRow.m ? maxRow.m : 0) + 1
-	const slug = String(data.slug || '').trim() || `article-${nextId}-${now}`
+	const slug = String(data.slug || '').trim() || generateUniqueArticleSlug(database, nextId, now)
 
 	try {
 		database
@@ -127,9 +140,12 @@ function updateArticleAdmin(id, patch) {
 	if (!existing) {
 		throw createHttpError(404, '科普专栏文章不存在', { code: 404 })
 	}
+	const now = Date.now()
+	const requestedSlug = String(patch.slug !== undefined ? patch.slug : existing.slug || '').trim()
+	const nextSlug = requestedSlug || generateUniqueArticleSlug(database, existing.id, now)
 
 	const next = {
-		slug: patch.slug !== undefined ? patch.slug : existing.slug,
+		slug: nextSlug,
 		title: patch.title !== undefined ? patch.title : existing.title,
 		subtitle: patch.subtitle !== undefined ? patch.subtitle : existing.subtitle,
 		category: patch.category !== undefined ? patch.category : existing.category,
@@ -163,7 +179,7 @@ function updateArticleAdmin(id, patch) {
 				JSON.stringify(next.relatedIds),
 				next.status,
 				next.sortOrder,
-				Date.now(),
+				now,
 				Number(id)
 			)
 		return getArticleAdminById(id)

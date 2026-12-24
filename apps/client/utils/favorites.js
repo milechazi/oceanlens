@@ -5,6 +5,88 @@ import { toast } from '@/utils/toast.js'
 import { logWarn } from '@/utils/logger.js'
 
 /**
+ * 每个 (uid, id) 的远端同步状态：同一时刻最多一个请求在飞，
+ * desired 始终记录用户最后一次点击后的本地状态。
+ */
+const favoriteSyncStates = {}
+
+function syncKey(uid, id) {
+	return String(uid) + ':' + String(id)
+}
+
+/** 把失败的那一次操作回滚到相反状态；若之后本地已被改成别的状态则不覆盖 */
+function rollbackFavorite(uid, id, attemptedState) {
+	const key = KEYS.favorites(uid)
+	const target = String(id)
+	const current = listFavoriteItems(uid)
+	const index = current.findIndex((item) => item.id === target)
+	const stillFavorite = index >= 0
+	if (stillFavorite !== attemptedState) return
+	if (attemptedState) current.splice(index, 1)
+	else current.unshift({ id: target, createdAt: Date.now() })
+	writeJSON(key, current)
+}
+
+/**
+ * 串行对齐某一收藏条目的远端状态：
+ * 快速连点时，第一个请求返回后若发现用户已再次点击，就按最新本地状态再补发一次；
+ * 这样即使先发的请求后到，服务端最终也会落在最后一次点击的结果上。
+ */
+async function runFavoriteSync(uid, id, key, state) {
+	try {
+		while (state.desired !== null) {
+			const want = state.desired
+			let failed = null
+			try {
+				if (want) await addFavorite(id)
+				else await removeFavorite(id)
+			} catch (e) {
+				failed = e
+			}
+			if (failed) {
+				if (state.desired === want) {
+					rollbackFavorite(uid, id, want)
+					state.desired = null
+					toast((failed && failed.message) || '收藏同步失败')
+				}
+				// 若期间已有新的点击，继续循环，把最新意图同步到服务端
+			} else if (state.desired === want) {
+				state.desired = null
+			}
+		}
+	} finally {
+		state.syncing = false
+		const settledFavorite = isFavorite(uid, id)
+		const listeners = state.listeners.splice(0)
+		listeners.forEach((listener) => {
+			try {
+				listener(settledFavorite)
+			} catch (e) {
+				logWarn('[favorites] 收藏状态回调异常', e)
+			}
+		})
+		if (state.desired === null) delete favoriteSyncStates[key]
+	}
+}
+
+function queueFavoriteSync(uid, id, onSettled) {
+	const key = syncKey(uid, id)
+	let state = favoriteSyncStates[key]
+	if (!state) {
+		state = { syncing: false, desired: null, listeners: [] }
+		favoriteSyncStates[key] = state
+	}
+	if (typeof onSettled === 'function') state.listeners.push(onSettled)
+	state.desired = isFavorite(uid, id)
+	if (!state.syncing) {
+		state.syncing = true
+		runFavoriteSync(uid, id, key, state).catch((e) => {
+			logWarn('[favorites] 收藏同步异常', e)
+		})
+	}
+}
+
+/**
  * 收藏按用户隔离，本地存 [{ id, createdAt }]。
  * - local 模式：只读写 favorites:<uid>；
  * - http 模式：本地缓存先更新（页面立即响应），再异步同步服务端，失败回滚。
@@ -57,8 +139,11 @@ export function isFavorite(uid, id) {
 	return listFavorites(uid).indexOf(String(id)) >= 0
 }
 
-/** 返回操作后的状态：true = 已收藏，false = 已取消 */
-export function toggleFavorite(uid, id) {
+/**
+ * 返回操作后的乐观状态：true = 已收藏，false = 已取消。
+ * onSettled(optional) 会在该条目的远端同步/失败回滚全部落定后收到最终本地状态。
+ */
+export function toggleFavorite(uid, id, onSettled) {
 	if (!uid || id === undefined || id === null) return false
 	const key = KEYS.favorites(uid)
 	const items = listFavoriteItems(uid)
@@ -71,16 +156,9 @@ export function toggleFavorite(uid, id) {
 	writeJSON(key, items)
 
 	if (AUTH_MODE === 'http') {
-		const call = nextFavorite ? addFavorite(target) : removeFavorite(target)
-		call.catch((e) => {
-			// 服务端失败：回滚本地，避免"看起来收藏了，换设备没有"
-			const current = listFavoriteItems(uid)
-			const currentIndex = current.findIndex((item) => item.id === target)
-			if (nextFavorite && currentIndex >= 0) current.splice(currentIndex, 1)
-			if (!nextFavorite && currentIndex < 0) current.unshift({ id: target, createdAt: Date.now() })
-			writeJSON(key, current)
-			toast((e && e.message) || '收藏同步失败')
-		})
+		queueFavoriteSync(uid, id, onSettled)
+	} else if (typeof onSettled === 'function') {
+		onSettled(nextFavorite)
 	}
 
 	return nextFavorite

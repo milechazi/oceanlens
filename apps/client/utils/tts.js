@@ -183,13 +183,16 @@ function reset() {
 
 function destroyAudio() {
 	if (!audio) return
-	try {
-		audio.stop()
-	} catch (e) {}
-	try {
-		audio.destroy()
-	} catch (e) {}
+	// 先摘下当前句柄：uni H5 的 stop()/destroy() 会同步触发 onStop，
+	// 回调中若再进来必须是无操作，不能递归销毁，也不能误把当前播报 reset 掉。
+	const ctx = audio
 	audio = null
+	try {
+		ctx.stop()
+	} catch (e) {}
+	try {
+		ctx.destroy()
+	} catch (e) {}
 }
 
 function cancelSpeech() {
@@ -372,29 +375,29 @@ function startAudioAt(index) {
 	ctx.src = buildTtsUrl(chunks[index])
 
 	ctx.onCanplay(() => {
-		if (activeId !== id) return
+		if (audio !== ctx || activeId !== id) return
 		loading = false
 		notify()
 	})
 	ctx.onPlay(() => {
-		if (activeId !== id) return
+		if (audio !== ctx || activeId !== id) return
 		loading = false
 		playing = true
 		paused = false
 		notify()
 	})
 	ctx.onEnded(() => {
-		if (activeId !== id) return
+		if (audio !== ctx || activeId !== id) return
 		destroyAudio()
 		startAudioAt(index + 1)
 	})
 	ctx.onStop(() => {
-		if (activeId !== id) return
+		if (audio !== ctx || activeId !== id) return
 		destroyAudio()
 		reset()
 	})
 	ctx.onError(() => {
-		if (activeId !== id) return
+		if (audio !== ctx || activeId !== id) return
 		// 后端语音不可用：立刻换浏览器合成，不向页面抛错
 		destroyAudio()
 		fallbackToBrowser()

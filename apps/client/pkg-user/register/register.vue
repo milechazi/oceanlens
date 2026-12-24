@@ -70,7 +70,7 @@
 	import { ROUTES } from '@/config/routes.js'
 	import { useUserStore } from '@/stores/user.js'
 	import { useSettingsStore } from '@/stores/settings.js'
-	import { go, redirect, back } from '@/utils/router.js'
+	import { go, redirect, back, safeInternalRedirect } from '@/utils/router.js'
 	import { isUsername, isPassword, hasLetterAndDigit, isNickname, passwordStrength } from '@/utils/validate.js'
 	import { toast, toastError } from '@/utils/toast.js'
 	import { playFeedback } from '@/utils/sound.js'
@@ -105,11 +105,13 @@
 		onLoad(options) {
 			const query = options || {}
 			if (query.redirect) {
+				let target = ''
 				try {
-					this.redirect = decodeURIComponent(query.redirect)
+					target = decodeURIComponent(query.redirect)
 				} catch (e) {
-					this.redirect = ''
+					target = query.redirect
 				}
+				this.redirect = safeInternalRedirect(target)
 			}
 			if (query.inviteCode) {
 				try {
