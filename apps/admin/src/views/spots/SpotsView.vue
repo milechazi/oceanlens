@@ -527,7 +527,10 @@ onMounted(() => {
           </el-col>
           <el-col :span="24">
             <el-form-item label="封面图片" prop="image">
-              <ImageUploader v-model="form.image" />
+              <ImageUploader
+                :key="`spot-${dialogVisible}-${editingId ?? 'new'}`"
+                v-model="form.image"
+              />
             </el-form-item>
           </el-col>
           <el-col :span="24">

@@ -305,6 +305,8 @@ const articleDialogVisible = shallowRef(false)
 const articleSubmitting = shallowRef(false)
 const editingArticleId = shallowRef(null)
 const articleFormRef = useTemplateRef('articleFormRef')
+// 章节在弹窗打开期间需要稳定身份；_key 仅用于列表渲染，不进入提交载荷。
+let nextSectionKey = 0
 
 const articleForm = reactive({
   title: '',
@@ -333,6 +335,7 @@ const articleRules = {
 
 function addSectionRow() {
   articleForm.sections.push({
+    _key: nextSectionKey++,
     heading: '',
     body: '',
     image: '',
@@ -383,6 +386,7 @@ function openEditArticle(row) {
   articleForm.sortOrder = Number(row.sortOrder) || 0
   articleForm.sections = Array.isArray(row.sections)
     ? row.sections.map((sec) => ({
+        _key: nextSectionKey++,
         heading: sec.heading || '',
         body: sec.body || '',
         image: sec.image || '',
@@ -831,7 +835,10 @@ onMounted(() => {
           </el-col>
           <el-col :span="24">
             <el-form-item label="物种封面" prop="image">
-              <ImageUploader v-model="speciesForm.image" />
+              <ImageUploader
+                :key="`species-${speciesDialogVisible}-${editingSpeciesId ?? 'new'}`"
+                v-model="speciesForm.image"
+              />
             </el-form-item>
           </el-col>
           <el-col :span="24">
@@ -896,7 +903,10 @@ onMounted(() => {
           </el-col>
           <el-col :span="24">
             <el-form-item label="封面图片" prop="coverImage">
-              <ImageUploader v-model="articleForm.coverImage" />
+              <ImageUploader
+                :key="`article-cover-${articleDialogVisible}-${editingArticleId ?? 'new'}`"
+                v-model="articleForm.coverImage"
+              />
             </el-form-item>
           </el-col>
           <el-col :span="24">
@@ -926,7 +936,7 @@ onMounted(() => {
           <el-button size="small" type="primary" plain :icon="Plus" @click="addSectionRow">添加章节</el-button>
         </div>
 
-        <div v-for="(sec, idx) in articleForm.sections" :key="idx" class="section-editor-card">
+        <div v-for="(sec, idx) in articleForm.sections" :key="sec._key" class="section-editor-card">
           <div class="section-editor-card__head">
             <span>第 {{ idx + 1 }} 节</span>
             <el-button link type="danger" :icon="Delete" @click="removeSectionRow(idx)">移除</el-button>
@@ -949,7 +959,11 @@ onMounted(() => {
             </el-col>
             <el-col :span="24">
               <el-form-item label="章节配图" label-width="76px">
-                <ImageUploader v-model="sec.image" placeholder="可选配图路径，如 /media/118-2.jpg 或上传新图" />
+                <ImageUploader
+                  :key="`article-section-${articleDialogVisible}-${editingArticleId ?? 'new'}-${sec._key}`"
+                  v-model="sec.image"
+                  placeholder="可选配图路径，如 /media/118-2.jpg 或上传新图"
+                />
               </el-form-item>
             </el-col>
             <el-col :span="10">
