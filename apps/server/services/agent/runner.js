@@ -182,6 +182,39 @@ const AGENT_TOOL_SYSTEM_GUARD = [
 	'3. 系统已自动在回复底部生成可点击的「参考来源」和「App 内跳转 / 外部网页 / 高德导航」快捷卡片，你在正文中可自然引导用户点击下方卡片直达。'
 ].join('\n')
 
+const COASTAL_RISK_TOOL_NAMES = Object.freeze(['generate_tide_checklist', 'get_coastal_weather_tide'])
+
+const COASTAL_UNKNOWN_FAILURE_GUIDANCE = [
+	'【海况核查未取得有效判定 · 请按未知海况处理】',
+	'本次已请求实时海况或赶海安全清单，但没有取得可信的风险判定。请明确告知用户海况未知、暂缓下滩，并请其先核实当地气象与官方潮汐信息；',
+	'当前不提供导航、GPS 打卡或撤离引导类动作，也不要声称下方有相关卡片。保留安全防滑、防浪、防涨潮文字提示和可查看的只读信息入口。'
+].join('')
+
+function isCoastalRiskTool(toolName) {
+	return COASTAL_RISK_TOOL_NAMES.includes(String(toolName || ''))
+}
+
+/**
+ * 已请求海况类工具但没有有效判定 → unknown；显式 stop 优先保留。
+ * 非海况工具不附带风险状态，避免把普通问答、打卡等只读入口扩大拦截。
+ */
+function resolveCoastalToolRisk(toolName, rawRiskLevel, ok = true) {
+	if (!isCoastalRiskTool(toolName)) return null
+	const normalized = appTools.normalizeCoastalRiskLevel(rawRiskLevel)
+	if (normalized === 'stop' || normalized === 'unknown') return normalized
+	if (!ok) return 'unknown'
+	return normalized || 'unknown'
+}
+
+function recordCoastalToolRisk(levels, toolName, rawRiskLevel) {
+	if (!isCoastalRiskTool(toolName)) return
+	levels.push(appTools.normalizeCoastalRiskLevel(rawRiskLevel) || 'unknown')
+}
+
+function coastalUnknownGuidanceFor(riskLevel, promptText) {
+	return riskLevel === 'unknown' && !promptText ? COASTAL_UNKNOWN_FAILURE_GUIDANCE : (promptText || '')
+}
+
 /** 统一分发执行单个工具，返回标准化结果并捕获异常保证不崩主链路 */
 async function executeTool(toolName, rawArgs = {}, { geoContext = null, signal, plannerReason = '', plannerCandidates = [] } = {}) {
 	const startedAt = Date.now()
@@ -229,18 +262,19 @@ async function executeTool(toolName, rawArgs = {}, { geoContext = null, signal, 
 				if (Number.isInteger(Number(geoContext.spotId)) && Number(geoContext.spotId) > 0) merged.spotId = Number(geoContext.spotId)
 			}
 			const res = await appTools.generateTideChecklist(merged)
+			const riskLevel = resolveCoastalToolRisk(toolName, res.riskLevel, Boolean(res.ok))
 			return {
 				ok: Boolean(res.ok),
 				cached: Boolean(res.cached),
 				degraded: Boolean(res.degraded),
 				durationMs: Date.now() - startedAt,
 				summary: res.summary || '',
-				promptText: res.promptText || '',
+				promptText: coastalUnknownGuidanceFor(riskLevel, res.promptText),
 				refs: [],
 				sources: [],
-				actions: appTools.gateCoastalActionsByRisk(res.actions || [], res.riskLevel),
+				actions: appTools.gateCoastalActionsByRisk(res.actions || [], riskLevel),
 				checklist: res.checklist || null,
-				riskLevel: res.riskLevel || null
+				riskLevel
 			}
 		}
 
@@ -299,16 +333,17 @@ async function executeTool(toolName, rawArgs = {}, { geoContext = null, signal, 
 				merged.place = geoContext.label || ''
 			}
 			const res = await appTools.getCoastalWeatherAndTide(merged)
+			const riskLevel = resolveCoastalToolRisk(toolName, res.riskLevel, Boolean(res.ok))
 			return {
 				ok: res.ok,
 				cached: Boolean(res.cached),
 				durationMs: Date.now() - startedAt,
 				summary: res.summary,
-				promptText: res.promptText,
+				promptText: coastalUnknownGuidanceFor(riskLevel, res.promptText),
 				refs: [],
 				sources: [],
-				actions: appTools.gateCoastalActionsByRisk(res.actions || [], res.riskLevel),
-				riskLevel: res.riskLevel || null
+				actions: appTools.gateCoastalActionsByRisk(res.actions || [], riskLevel),
+				riskLevel
 			}
 		}
 
@@ -413,15 +448,17 @@ async function executeTool(toolName, rawArgs = {}, { geoContext = null, signal, 
 			actions: []
 		}
 	} catch (err) {
+		const failureRisk = resolveCoastalToolRisk(toolName, null, false)
 		return {
 			ok: false,
 			cached: false,
 			durationMs: Date.now() - startedAt,
 			summary: '工具执行异常：' + String((err && err.message) || 'unknown').slice(0, 80),
-			promptText: '',
+			promptText: coastalUnknownGuidanceFor(failureRisk, ''),
 			refs: [],
 			sources: [],
-			actions: []
+			actions: [],
+			...(failureRisk ? { riskLevel: failureRisk } : {})
 		}
 	}
 }
@@ -845,7 +882,8 @@ async function runAgentPreflight({
 			}
 		}
 		if (Array.isArray(res.actions)) allActions.push(...res.actions)
-		if (res.riskLevel) coastalRiskLevels.push(res.riskLevel)
+		// 已请求的海况工具即使失败/未返回风险，也必须按 unknown 参与最终门禁；其他工具不参与。
+		recordCoastalToolRisk(coastalRiskLevels, step.tool, res.riskLevel)
 	}
 
 	const extraKnowledge = knowledgeBlocks.length
@@ -918,7 +956,7 @@ async function runNativeToolLoop({
 			toolTrace.push({ callId, tool: name, label, ok: res.ok, durationMs: res.durationMs, summary: res.summary })
 			if (Array.isArray(res.sources)) sources.push(...res.sources)
 			if (Array.isArray(res.actions)) actions.push(...res.actions)
-			if (res.riskLevel) coastalRiskLevels.push(res.riskLevel)
+			recordCoastalToolRisk(coastalRiskLevels, name, res.riskLevel)
 			history.push({
 				role: 'tool',
 				tool_call_id: callId,
