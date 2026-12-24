@@ -31,6 +31,8 @@ let paused = false
 let loading = false
 let audio = null
 let utterance = null
+/** 浏览器语音 onstart 缺失时的 400ms 状态补偿定时器（绑定当前 utterance） */
+let browserCompTimer = null
 
 /** 播报标题（悬浮条左侧展示），如物种名 / 文章标题 */
 let activeTitle = ''
@@ -169,6 +171,8 @@ export function splitSentences(text, maxChunk = 180) {
 
 /** 清空所有状态（不发声音） */
 function reset() {
+	clearBrowserCompTimer()
+	utterance = null
 	activeId = ''
 	playing = false
 	paused = false
@@ -195,7 +199,17 @@ function destroyAudio() {
 	} catch (e) {}
 }
 
+function clearBrowserCompTimer() {
+	if (browserCompTimer) {
+		clearTimeout(browserCompTimer)
+		browserCompTimer = null
+	}
+}
+
 function cancelSpeech() {
+	// 先摘掉旧 utterance 引用，再 cancel：旧 onend/onerror 回调据此识别"已不是当前朗读"
+	utterance = null
+	clearBrowserCompTimer()
 	// #ifdef H5
 	if (typeof window !== 'undefined' && window.speechSynthesis) {
 		try {
@@ -203,7 +217,6 @@ function cancelSpeech() {
 		} catch (e) {}
 	}
 	// #endif
-	utterance = null
 }
 
 /** 停止当前播报（任何渠道），并广播状态 */
@@ -287,29 +300,46 @@ function speakByBrowser(id, text) {
 		return false
 	}
 	try {
+		clearBrowserCompTimer()
+		utterance = null
 		window.speechSynthesis.cancel()
 		const item = new window.SpeechSynthesisUtterance(text)
 		item.lang = 'zh-CN'
 		item.rate = 1.0
 		item.pitch = 1.0
 		item.onstart = () => {
-			if (activeId !== id) return
+			if (activeId !== id || utterance !== item) return
+			clearBrowserCompTimer()
 			loading = false
+			// 加载期间用户已点暂停：迟到 onstart 只能结束 loading，必须保留 paused 状态
+			if (paused) {
+				playing = false
+				notify()
+				return
+			}
 			playing = true
 			paused = false
 			notify()
 		}
 		item.onend = () => {
-			if (activeId !== id) return
+			if (activeId !== id || utterance !== item) return
 			reset()
 		}
 		item.onerror = () => {
-			if (activeId !== id) return
+			if (activeId !== id || utterance !== item) return
 			reset()
 		}
 		utterance = item
 		channel = 'browser'
 		window.speechSynthesis.speak(item)
+		// 有些浏览器不触发 onstart，这里补一次状态；定时器绑定当前 utterance，旧朗读不得污染新朗读
+		browserCompTimer = setTimeout(() => {
+			browserCompTimer = null
+			if (activeId !== id || utterance !== item || paused || !loading) return
+			loading = false
+			playing = true
+			notify()
+		}, 400)
 		return true
 	} catch (e) {
 		return false
@@ -333,13 +363,6 @@ function fallbackToBrowser() {
 		reset()
 		return
 	}
-	setTimeout(() => {
-		if (activeId && loading) {
-			loading = false
-			playing = true
-			notify()
-		}
-	}, 400)
 }
 
 /**
@@ -490,14 +513,6 @@ export function speak(id, text, title) {
 			reset()
 			return
 		}
-		// 有些浏览器不触发 onstart，这里补一次状态，避免按钮一直转圈
-		setTimeout(() => {
-			if (activeId === key && loading) {
-				loading = false
-				playing = true
-				notify()
-			}
-		}, 400)
 	}
 
 	const remoteAllowed = !canUseBrowserSpeech() || TTS_REMOTE_READY
