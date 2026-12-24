@@ -228,6 +228,10 @@
 	}
 
 	@media (prefers-reduced-motion: reduce) {
+		.tts-btn {
+			transition: none;
+		}
+
 		.wave {
 			animation: none;
 		}

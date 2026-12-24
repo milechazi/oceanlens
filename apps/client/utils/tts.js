@@ -311,6 +311,12 @@ function speakByBrowser(id, text) {
 			if (activeId !== id || utterance !== item) return
 			clearBrowserCompTimer()
 			loading = false
+			// 加载期间用户已点暂停：迟到 onstart 只能结束 loading，必须保留 paused 状态
+			if (paused) {
+				playing = false
+				notify()
+				return
+			}
 			playing = true
 			paused = false
 			notify()
@@ -329,7 +335,7 @@ function speakByBrowser(id, text) {
 		// 有些浏览器不触发 onstart，这里补一次状态；定时器绑定当前 utterance，旧朗读不得污染新朗读
 		browserCompTimer = setTimeout(() => {
 			browserCompTimer = null
-			if (activeId !== id || utterance !== item || !loading) return
+			if (activeId !== id || utterance !== item || paused || !loading) return
 			loading = false
 			playing = true
 			notify()
