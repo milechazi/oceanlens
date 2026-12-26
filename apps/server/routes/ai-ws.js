@@ -190,8 +190,7 @@ async function handleChat(conn, state, msg) {
 	// 单条消息可以自带 token，任务归属以本轮鉴权结果为准。
 	const release = trackAccountSession(user.id, () => {
 		record.revoked = true
-		record.aborted = true
-		controller.abort()
+		abortChat(conn, state, reqId, record)
 	})
 
 	try {
@@ -380,7 +379,14 @@ async function handleChat(conn, state, msg) {
 		})
 	} catch (error) {
 		if (record.revoked) return
-		assertCurrentAccount(user)
+		try {
+			assertCurrentAccount(user)
+		} catch (accountError) {
+			// 已取消的请求不能再给复用该 reqId 的新请求补发错误。
+			if (!record.aborted) throw accountError
+			if (!(accountError instanceof HttpError)) logError('[ws] account check failed:', accountError)
+			return
+		}
 		const aborted = record.aborted || (error && error.code === 'CLIENT_ABORT')
 		telemetry.logLlmCall({
 			kind: 'chat_ws',
@@ -416,18 +422,23 @@ async function handleChat(conn, state, msg) {
 		sendError(conn, reqId, error)
 	} finally {
 		release()
-		state.inflight.delete(reqId)
+		// 终态发出后 reqId 可立即复用，旧任务收尾不能删除新任务。
+		if (state.inflight.get(reqId) === record) state.inflight.delete(reqId)
 	}
 }
 
-function handleAbort(conn, state, msg) {
-	const reqId = asString(msg.reqId).trim()
-	const record = reqId ? state.inflight.get(reqId) : null
-	if (record) {
-		record.aborted = true
-		record.controller.abort()
+function abortChat(conn, state, reqId, record) {
+	if (!record || state.inflight.get(reqId) !== record) return
+	state.inflight.delete(reqId)
+	record.aborted = true
+	record.controller.abort()
+	if (conn.closed) return
+	try {
+		conn.sendJson({ type: 'aborted', reqId })
+	} catch (error) {
+		// 单条连接的写失败不能阻断其他会话的撤销。
+		logError('[ws] abort notification failed:', error)
 	}
-	conn.sendJson({ type: 'aborted', reqId: reqId || '' })
 }
 
 async function handleMessage(conn, state, raw) {
@@ -447,7 +458,8 @@ async function handleMessage(conn, state, raw) {
 		return
 	}
 	if (type === 'abort') {
-		handleAbort(conn, state, msg)
+		const reqId = asString(msg.reqId).trim()
+		abortChat(conn, state, reqId, state.inflight.get(reqId))
 		return
 	}
 	if (type === 'chat') {
