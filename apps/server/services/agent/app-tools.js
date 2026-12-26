@@ -364,6 +364,11 @@ async function getCoastalWeatherAndTide({ place = '', lat, lng, datum = 'WGS84',
 	} else {
 		lines.push('- 实时天气：暂不可用（已优雅降级）')
 	}
+	const warningSummary = warnings.map(formatWarning).filter(Boolean).join('、')
+	const warningLine = suit.warningsKnown
+		? warningSummary || '当前接口未返回生效预警，仍须以当地气象台最新发布为准'
+		: warningSummary ? `${warningSummary}（预警信息不完整）` : '预警状态未知，请核实当地气象台最新发布'
+	lines.push(`- 生效气象预警：${warningLine}`)
 	if (table.length) {
 		const tableStr = table.slice(0, 4)
 			.map((t) => `${t.type === 'L' ? '干潮' : '满潮'} ${String(t.fxTime || '').slice(11, 16)}(${t.height}m)`)
@@ -442,6 +447,7 @@ async function getCoastalWeatherAndTide({ place = '', lat, lng, datum = 'WGS84',
 			suit,
 			tide,
 			warnings,
+			warningLine,
 			risk,
 			table,
 			nearestSpot: ctx.nearestSpot || null,
@@ -677,8 +683,10 @@ function formatTideHm(event) {
 }
 
 function formatWarning(warning) {
-	if (!warning || typeof warning !== 'object') return ''
-	return String(warning.title || `${warning.typeName || '气象'}预警${warning.level ? '（' + warning.level + '）' : ''}`).trim()
+	const title = String(warning?.title || '').trim()
+	const typeName = String(warning?.typeName || '').trim() || '气象'
+	const level = String(warning?.level || '').trim()
+	return title || `${typeName}预警${level ? '（' + level + '）' : ''}`
 }
 
 function tideArgsError(summary) {
@@ -758,7 +766,6 @@ async function generateTideChecklist(input = {}) {
 	const inLowWindow = Boolean(suit.inLowTideWindow)
 	const rainy = /雨|雷/.test(weatherText)
 	const thunder = /雷/.test(weatherText) || warnings.some((item) => /雷电|雷雨/.test(formatWarning(item)))
-	const warningSummary = warnings.map(formatWarning).filter(Boolean).join('、')
 	const riskLevel = { danger: 'stop', caution: 'caution', good: 'caution', optimal: 'go', unknown: 'unknown' }[risk.level]
 	const riskLabel = risk.label
 	const windText = windMax !== null ? windDir + windScale + '级' : '风力暂缺'
@@ -788,7 +795,7 @@ async function generateTideChecklist(input = {}) {
 		safety.push(`停止下滩（首要红线）：${suitLabel || '海况危险'}${suitDetail}。请取消下滩涂、登礁石和追浪拍照行程，请远离岸线。`)
 		safety.push(`防风浪红线：当前${windText}${weatherText ? '、' + weatherText : ''}${temp !== null ? '、气温 ' + temp + '℃' : ''}；严禁进入礁石区、低洼泥滩、潮沟和迎浪堤岸，不靠近浪涌与涌浪区。`)
 	} else if (riskLevel === 'caution') {
-		safety.push(`谨慎观测：${suitLabel || '海况需留意'}${suitDetail}。请远离低洼滩涂和孤立礁石。`)
+		safety.push(`谨慎观测：${suitLabel || '海况需留意'}${suitDetail}。仅限高处岸线观察，不下滩，远离低洼滩涂和孤立礁石。`)
 		if (windMax >= 5 || suit.level === 'caution') safety.push(`防风浪提醒：当前${windText}${weatherText ? '、' + weatherText : ''}，远离礁石迎浪面、浪蚀沟与湿滑斜坡，不背浪拍照、不在浪大时靠近水线。`)
 	} else if (riskLevel === 'unknown') {
 		safety.push(`海况不明：${riskLabel}。按暂缓下滩处理，请先核实当地气象与潮汐官方信息，海况不明时不进入礁石和滩涂。`)
@@ -796,7 +803,7 @@ async function generateTideChecklist(input = {}) {
 		safety.push(`潮时参考：${riskLabel}${suitDetail}。`)
 	}
 	if (warnings.length) {
-		safety.push(`气象预警：${warningSummary}。${severeWarning ? '预警生效期间不要下滩涂或礁石，服从当地管理部门与救生人员劝导。' : '留意预警是否升级，风浪增大时立即上岸。'}`)
+		safety.push(`气象预警：${snapshot.warningLine}。${severeWarning ? '预警生效期间不要下滩涂或礁石，服从当地管理部门与救生人员劝导。' : '留意预警是否升级，风浪增大时立即上岸。'}`)
 	}
 	if (rainy || thunder) {
 		safety.push(`防雨防雷：${thunder ? '雷雨时立即离开沙滩、礁石和空旷岸线，不靠近孤立高树、金属杆和迎风坡；' : '雨天岸线湿滑且能见度下降，缩短停留时间；'}穿雨衣不撑伞，避开积水潮沟。`)
@@ -841,7 +848,7 @@ async function generateTideChecklist(input = {}) {
 		`- 海洋潮汐：${tideLine}`,
 		`- 潮汐窗口：${windowLine}`,
 		`- 赶海适宜度：${suit.label || '海况数据暂缺'}${suit.summary ? '——' + suit.summary : ''}`,
-		`- 生效气象预警：${warnings.length ? warningSummary : (now ? '当前接口未返回生效预警，仍须以当地气象台最新发布为准' : '海况服务降级，预警状态未知')}`,
+		`- 生效气象预警：${snapshot.warningLine}`,
 		`- 综合风险判定：${riskLabel}`,
 		'',
 		'一、行前装备清单',
