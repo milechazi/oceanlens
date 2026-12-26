@@ -1,7 +1,9 @@
 const crypto = require('node:crypto')
+const { setTimeout: delay } = require('node:timers/promises')
 const config = require('../config')
 const { CODES, HttpError } = require('../core/errors')
-const { describeNetworkError } = require('../core/http')
+const { logInfo } = require('../core/http')
+const { publicUrl, publicRequest } = require('../core/public-request')
 
 const USER_AGENT = 'cxk-ocean-chat/1.0'
 const KNOWLEDGE_RULE = '以下为本应用海洋生物知识库的权威词条，请优先依据这些资料准确回答，不要编造与资料矛盾的数字。'
@@ -53,14 +55,14 @@ function abortError() {
 	return error
 }
 
-function mapFetchError(error, timeoutSignal, clientSignal) {
+function mapFetchError(timeoutSignal, clientSignal) {
 	if (timeoutSignal && timeoutSignal.aborted) {
 		return new HttpError(CODES.UPSTREAM_TIMEOUT, 'AI 服务响应超时，请稍后再试', 504)
 	}
 	if (clientSignal && clientSignal.aborted) return abortError()
 	return new HttpError(
 		CODES.UPSTREAM,
-		'AI 服务请求失败：' + describeNetworkError(error),
+		'AI 服务请求失败：网络异常或目标地址受限',
 		502
 	)
 }
@@ -70,11 +72,12 @@ async function requestText(url, options, timeoutMs, signal) {
 	const timeoutSignal = AbortSignal.timeout(timeoutMs || PROVIDER_TIMEOUT)
 	const merged = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal
 	try {
-		const res = await fetch(url, Object.assign({}, options, { signal: merged }))
+		const { response: res } = await publicRequest(url, { ...options, signal: merged }, { webOnly: false })
 		const text = await res.text()
+		signal?.throwIfAborted()
 		return { ok: res.ok, status: res.status, text: text }
-	} catch (error) {
-		throw mapFetchError(error, timeoutSignal, signal)
+	} catch {
+		throw mapFetchError(timeoutSignal, signal)
 	}
 }
 
@@ -146,7 +149,7 @@ function isPrimaryCircuitOpen() {
 
 function recordPrimarySuccess() {
 	if (consecutivePrimaryFailures > 0 || primaryCircuitOpenUntil > 0) {
-		console.log('[llm] primary gateway recovered, circuit closed')
+		logInfo('[llm] primary gateway recovered, circuit closed')
 	}
 	consecutivePrimaryFailures = 0
 	primaryCircuitOpenUntil = 0
@@ -160,7 +163,7 @@ function recordPrimaryFailure() {
 		!isPrimaryCircuitOpen()
 	) {
 		primaryCircuitOpenUntil = Date.now() + CIRCUIT_OPEN_MS
-		console.log(
+		logInfo(
 			'[llm] primary circuit opened for 60s after ' + consecutivePrimaryFailures + ' failures'
 		)
 	}
@@ -180,8 +183,13 @@ function isRetryableNetworkError(error) {
 	return /ECONNRESET|ETIMEDOUT|fetch failed|socket|连接超时|网络/i.test(message)
 }
 
-function sleep(ms) {
-	return new Promise((resolve) => setTimeout(resolve, ms))
+async function waitForRetry(attempt, signal) {
+	try {
+		await delay(RETRY_DELAYS[attempt] || 950, undefined, { signal })
+	} catch (error) {
+		if (signal?.aborted) throw abortError()
+		throw error
+	}
 }
 
 /**
@@ -195,8 +203,8 @@ async function requestWithRetry(url, options, timeoutMs, signal, maxRetries = 2)
 		try {
 			const result = await requestText(url, options, timeoutMs, signal)
 			if (!result.ok && RETRY_STATUS.has(result.status) && attempt < maxRetries) {
-				console.log('[llm] retry ' + (attempt + 1) + '/' + maxRetries + ' after HTTP ' + result.status)
-				await sleep(RETRY_DELAYS[attempt] || 950)
+				logInfo('[llm] retry ' + (attempt + 1) + '/' + maxRetries + ' after HTTP ' + result.status)
+				await waitForRetry(attempt, signal)
 				attempt += 1
 				continue
 			}
@@ -204,21 +212,14 @@ async function requestWithRetry(url, options, timeoutMs, signal, maxRetries = 2)
 		} catch (error) {
 			if (isClientAbort(error, signal)) throw abortError()
 			if (attempt < maxRetries && isRetryableNetworkError(error)) {
-				console.log('[llm] retry ' + (attempt + 1) + '/' + maxRetries + ' after ' + String(error.message || error).slice(0, 120))
-				await sleep(RETRY_DELAYS[attempt] || 950)
+				logInfo('[llm] retry ' + (attempt + 1) + '/' + maxRetries + ' after ' + String(error.message || error).slice(0, 120))
+				await waitForRetry(attempt, signal)
 				attempt += 1
 				continue
 			}
 			throw error
 		}
 	}
-}
-
-function upstreamDetail(body) {
-	if (!body) return ''
-	const inner = body.error || body
-	const message = inner.message || body.message || inner.msg
-	return message ? '：' + String(message).slice(0, 300) : ''
 }
 
 function parseJson(text) {
@@ -303,7 +304,12 @@ async function consumeStreamBody(res, protocol, onDelta, onReasoning, timeoutSig
 
 	const contentType = String(res.headers.get('content-type') || '').toLowerCase()
 	if (contentType.indexOf('text/event-stream') < 0 && contentType.indexOf('stream') < 0) {
-		const raw = await res.text()
+		let raw
+		try {
+			raw = await res.text()
+		} catch {
+			throw mapFetchError(timeoutSignal, clientSignal)
+		}
 		const body = parseJson(raw)
 		const reply = parseReply(protocol, body)
 		const reasoning = extractReasoningDelta(protocol, body)
@@ -319,6 +325,7 @@ async function consumeStreamBody(res, protocol, onDelta, onReasoning, timeoutSig
 		return { reply: reply.trim(), reasoning: reasoning, model: body && body.model, usage, firstTokenAt }
 	}
 
+	if (!res.body) throw new HttpError(CODES.UPSTREAM, 'AI 服务返回了空内容', 502)
 	const reader = res.body.getReader()
 	const decoder = new TextDecoder('utf-8')
 	let buffer = ''
@@ -369,7 +376,7 @@ async function consumeStreamBody(res, protocol, onDelta, onReasoning, timeoutSig
 		if (clientSignal && clientSignal.aborted) throw abortError()
 		throw new HttpError(
 			CODES.UPSTREAM,
-			'AI 流式响应中断：' + describeNetworkError(error),
+			'AI 流式响应中断：网络异常或目标地址受限',
 			502
 		)
 	}
@@ -382,66 +389,37 @@ async function fetchStream(url, headers, payload, timeoutMs, signal) {
 	const merged = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal
 	let res
 	try {
-		res = await fetch(url, {
+		const result = await publicRequest(url, {
 			method: 'POST',
 			headers: headers,
 			body: JSON.stringify(payload),
 			signal: merged
-		})
-	} catch (error) {
-		throw mapFetchError(error, timeoutSignal, signal)
+		}, { webOnly: false })
+		res = result.response
+	} catch {
+		throw mapFetchError(timeoutSignal, signal)
 	}
 	return { res: res, timeoutSignal: timeoutSignal }
 }
 
-function streamError(prefix, res, body) {
+function streamError(prefix, res) {
 	return new HttpError(
 		CODES.UPSTREAM,
-		prefix + '返回错误（HTTP ' + res.status + '）' + upstreamDetail(body),
+		prefix + '返回错误（HTTP ' + res.status + '）',
 		502
 	)
 }
 
 /* ==================== 自定义供应商（防 SSRF） ==================== */
 
-function isPrivateHost(hostname) {
-	const host = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '')
-	if (!host) return true
-	if (host === 'localhost' || host.endsWith('.localhost')) return true
-	if (host === '0.0.0.0' || host === '::' || host === '::1') return true
-	if (/^127\./.test(host)) return true
-	if (/^10\./.test(host)) return true
-	if (/^192\.168\./.test(host)) return true
-	if (/^169\.254\./.test(host)) return true
-	if (/^172\.(1[6-9]|2\d|3[01])\./.test(host)) return true
-	// CGNAT 100.64.0.0/10 也属于不宜放行的内网段
-	if (/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host)) return true
-	if (host.indexOf(':') >= 0 && /^(fc|fd|fe80|ff)/i.test(host)) return true
-	return false
-}
-
-/**
- * 校验前端填写的自定义接口地址：必须是 http/https，且不能指向内网/回环/链路本地地址。
- * 返回去掉末尾斜杠的地址。
- */
 function validateCustomBaseUrl(rawUrl) {
 	const raw = String(rawUrl || '').trim()
-	if (!raw) {
-		throw new HttpError(CODES.PARAM, '请填写自定义接口地址', 400)
-	}
-	let url
+	if (!raw) throw new HttpError(CODES.PARAM, '请填写自定义接口地址', 400)
 	try {
-		url = new URL(raw)
+		return publicUrl(raw, false).url.href.replace(/\/+$/, '')
 	} catch (error) {
-		throw new HttpError(CODES.PARAM, '自定义接口地址不是合法的 URL', 400)
+		throw new HttpError(CODES.PARAM, error.message, 400)
 	}
-	if (url.protocol !== 'https:' && url.protocol !== 'http:') {
-		throw new HttpError(CODES.PARAM, '自定义接口地址只支持 http/https', 400)
-	}
-	if (isPrivateHost(url.hostname)) {
-		throw new HttpError(CODES.PARAM, '自定义接口地址不允许指向内网或本机', 400)
-	}
-	return url.toString().replace(/\/+$/, '')
 }
 
 function apiUrl(baseUrl, suffix) {
@@ -509,7 +487,7 @@ async function customChat({ provider, messages, model, systemPrompt, temperature
 	if (!result.ok) {
 		throw new HttpError(
 			CODES.UPSTREAM,
-			'AI 服务返回错误（HTTP ' + result.status + '）' + upstreamDetail(body),
+			'AI 服务返回错误（HTTP ' + result.status + '）',
 			502
 		)
 	}
@@ -556,7 +534,7 @@ async function primaryChat({ sessionSeed, messages, model, signal, systemPrompt,
 	if (!result.ok) {
 		throw new HttpError(
 			CODES.UPSTREAM,
-			'AI 服务返回错误（HTTP ' + result.status + '）' + upstreamDetail(body),
+			'AI 服务返回错误（HTTP ' + result.status + '）',
 			502
 		)
 	}
@@ -598,7 +576,7 @@ async function fallbackChat({ sessionSeed, messages, signal, systemPrompt, tempe
 	if (!result.ok) {
 		throw new HttpError(
 			CODES.UPSTREAM,
-			'热备网关返回错误（HTTP ' + result.status + '）' + upstreamDetail(body),
+			'热备网关返回错误（HTTP ' + result.status + '）',
 			502
 		)
 	}
@@ -634,8 +612,8 @@ async function streamPrimaryChat({ sessionSeed, messages, model, signal, systemP
 	}, payload, timeout, signal)
 
 	if (!res.ok) {
-		const raw = await res.text()
-		throw streamError('AI 服务', res, parseJson(raw))
+		await res.body?.cancel()
+		throw streamError('AI 服务', res)
 	}
 	const result = await consumeStreamBody(res, 'openai', onDelta, onReasoning, timeoutSignal, signal)
 	if (!result.reply.trim()) {
@@ -674,8 +652,8 @@ async function streamFallbackChat({ sessionSeed, messages, signal, systemPrompt,
 	)
 
 	if (!res.ok) {
-		const raw = await res.text()
-		throw streamError('热备网关', res, parseJson(raw))
+		await res.body?.cancel()
+		throw streamError('热备网关', res)
 	}
 	const result = await consumeStreamBody(res, 'openai', onDelta, onReasoning, timeoutSignal, signal)
 	if (!result.reply.trim()) {
@@ -713,8 +691,8 @@ async function streamCustomChat({ provider, messages, model, systemPrompt, tempe
 		signal
 	)
 	if (!res.ok) {
-		const raw = await res.text()
-		throw streamError('AI 服务', res, parseJson(raw))
+		await res.body?.cancel()
+		throw streamError('AI 服务', res)
 	}
 	const result = await consumeStreamBody(res, protocol, onDelta, onReasoning, timeoutSignal, signal)
 	if (!result.reply.trim()) {
@@ -736,7 +714,7 @@ async function defaultChat(options) {
 	const circuitOpen = isFallbackConfigured() && isPrimaryCircuitOpen()
 
 	if (circuitOpen) {
-		console.log('[llm] primary circuit open, direct fallback')
+		logInfo('[llm] primary circuit open, direct fallback')
 	}
 
 	if (config.LLM_API_KEY && !circuitOpen) {
@@ -752,7 +730,7 @@ async function defaultChat(options) {
 			if (isClientAbort(error, signal)) throw error
 			primaryError = error
 			recordPrimaryFailure()
-			console.log(
+			logInfo(
 				'[llm] primary gateway failed: ' + String(error.message || error).slice(0, 160) +
 				(isFallbackConfigured() ? '，切换热备网关' : '')
 			)
@@ -769,7 +747,7 @@ async function defaultChat(options) {
 			})
 		} catch (error) {
 			if (isClientAbort(error, signal)) throw error
-			console.log('[llm] fallback gateway failed: ' + String(error.message || error).slice(0, 160))
+			logInfo('[llm] fallback gateway failed: ' + String(error.message || error).slice(0, 160))
 			const errToThrow = primaryError || error
 			throw attachTelemetry(errToThrow, {
 				provider: primaryError ? 'primary+fallback' : 'fallback',
@@ -905,7 +883,7 @@ async function streamChat({ sessionSeed, messages, model, signal, knowledge, cus
 	let primaryError = null
 	const circuitOpen = isFallbackConfigured() && isPrimaryCircuitOpen()
 	if (circuitOpen) {
-		console.log('[llm] primary circuit open, direct fallback stream')
+		logInfo('[llm] primary circuit open, direct fallback stream')
 	}
 
 	if (config.LLM_API_KEY && !circuitOpen) {
@@ -927,7 +905,7 @@ async function streamChat({ sessionSeed, messages, model, signal, knowledge, cus
 			if (isClientAbort(error, signal)) throw error
 			primaryError = error
 			recordPrimaryFailure()
-			console.log(
+			logInfo(
 				'[llm] primary stream failed: ' + String(error.message || error).slice(0, 160) +
 				(isFallbackConfigured() ? '，切换热备网关' : '')
 			)
@@ -952,7 +930,7 @@ async function streamChat({ sessionSeed, messages, model, signal, knowledge, cus
 			}), 'fallback', Boolean(primaryError || circuitOpen))
 		} catch (error) {
 			if (isClientAbort(error, signal)) throw error
-			console.log('[llm] fallback stream failed: ' + String(error.message || error).slice(0, 160))
+			logInfo('[llm] fallback stream failed: ' + String(error.message || error).slice(0, 160))
 			const errToThrow = primaryError || error
 			throw attachTelemetry(errToThrow, {
 				provider: primaryError ? 'primary+fallback' : 'fallback',
@@ -973,7 +951,7 @@ async function streamChat({ sessionSeed, messages, model, signal, knowledge, cus
 
 /* ==================== 供应商模型列表 / 连通性测试 ==================== */
 
-async function listProviderModels({ baseUrl, apiKey, protocol }) {
+async function listProviderModels({ baseUrl, apiKey, protocol, signal }) {
 	const base = validateCustomBaseUrl(baseUrl)
 	const key = String(apiKey || '').trim()
 	if (!key) {
@@ -983,13 +961,13 @@ async function listProviderModels({ baseUrl, apiKey, protocol }) {
 	const result = await requestText(modelsUrl(base), {
 		method: 'GET',
 		headers: providerHeaders(proto, key)
-	}, PROVIDER_TIMEOUT)
+	}, PROVIDER_TIMEOUT, signal)
 
 	const body = parseJson(result.text)
 	if (!result.ok) {
 		throw new HttpError(
 			CODES.UPSTREAM,
-			'拉取模型列表失败（HTTP ' + result.status + '）' + upstreamDetail(body),
+			'拉取模型列表失败（HTTP ' + result.status + '）',
 			502
 		)
 	}
@@ -1006,13 +984,14 @@ async function listProviderModels({ baseUrl, apiKey, protocol }) {
 	return { models: models, protocol: proto }
 }
 
-async function testProvider({ baseUrl, apiKey, protocol, model, sessionSeed }) {
+async function testProvider({ baseUrl, apiKey, protocol, model, sessionSeed, signal }) {
 	const startedAt = Date.now()
 	const hasKey = !!(String(apiKey || '').trim())
 	const requestBase = String(baseUrl || '').trim()
 
 	if (!requestBase && !hasKey) {
 		const result = await defaultChat({
+			signal,
 			sessionSeed: sessionSeed || 'provider-test',
 			messages: [{ role: 'user', content: 'ping' }],
 			model: model && isModelAllowed(model) ? model : config.LLM_MODEL,
@@ -1040,7 +1019,8 @@ async function testProvider({ baseUrl, apiKey, protocol, model, sessionSeed }) {
 	const proto = protocol === 'anthropic' ? 'anthropic' : 'openai'
 	let testModel = String(model || '').trim()
 	if (!testModel) {
-		const listed = await listProviderModels({ baseUrl: requestBase, apiKey: apiKey, protocol: proto })
+		const listed = await listProviderModels({ baseUrl: requestBase, apiKey: apiKey, protocol: proto, signal })
+		signal?.throwIfAborted()
 		testModel = listed.models[0] || ''
 	}
 	if (!testModel) {
@@ -1048,6 +1028,7 @@ async function testProvider({ baseUrl, apiKey, protocol, model, sessionSeed }) {
 	}
 
 	const result = await customChat({
+		signal,
 		provider: {
 			baseUrl: validateCustomBaseUrl(requestBase),
 			apiKey: String(apiKey),

@@ -1,4 +1,5 @@
 const crypto = require('node:crypto')
+const { isIP, SocketAddress } = require('node:net')
 const zlib = require('node:zlib')
 const config = require('../config')
 const { CODES, HttpError } = require('./errors')
@@ -235,19 +236,32 @@ function sendOptions(req, res) {
 	res.end()
 }
 
-/**
- * 取客户端 IP。
- * TRUST_PROXY=1 时以 X-Forwarded-For 第一段为准（Nginx 反代场景）；
- * 否则只看 socket 地址，避免客户端自己伪造该头绕过登录限流。
- */
+const LOCAL_PROXIES = new Set(['127.0.0.1', '::1'])
+
+// 统一 IPv6 等价写法和 IPv4 映射地址，避免同一来源分散到多个限流桶。
+function normalizeIp(address) {
+	if (!address || address.includes('%')) return ''
+	const family = isIP(address)
+	if (family === 4) return address
+	if (family !== 6) return ''
+	const ip = new SocketAddress({ address, family: 'ipv6' }).address
+	return ip.replace(/^::ffff:(?=\d+\.)/, '')
+}
+
+// TRUST_PROXY 开启时仅信任本机反代。每个代理必须覆盖 XFF 或在右侧追加实际对端。
 function clientIp(req) {
-	if (config.TRUST_PROXY) {
-		const forwarded = String(req.headers['x-forwarded-for'] || '')
-		const first = forwarded.split(',')[0].trim()
-		if (first) return first
+	const peer = normalizeIp(req.socket.remoteAddress)
+	if (!config.TRUST_PROXY || !LOCAL_PROXIES.has(peer)) return peer
+
+	const forwarded = req.headers['x-forwarded-for']
+	if (typeof forwarded !== 'string') return peer
+	const hops = forwarded.split(',')
+	for (let i = hops.length - 1; i >= 0; i--) {
+		const ip = normalizeIp(hops[i].trim())
+		if (!ip) return peer
+		if (!LOCAL_PROXIES.has(ip)) return ip
 	}
-	const raw = String(req.socket.remoteAddress || '')
-	return raw.replace(/^::ffff:/, '')
+	return peer
 }
 
 /**

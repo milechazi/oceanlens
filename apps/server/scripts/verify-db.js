@@ -6,7 +6,8 @@ const serverDir = path.resolve(__dirname, '..')
 const coreTables = [
 	'schema_migrations', 'admins', 'users', 'species_groups', 'species', 'favorites',
 	'recognitions', 'feedbacks', 'invite_codes', 'ai_call_logs', 'coastal_spots',
-	'spot_guides', 'spot_favorites', 'checkins', 'articles', 'ai_chat_logs'
+	'spot_guides', 'spot_favorites', 'checkins', 'articles', 'ai_chat_logs',
+	'privacy_counts', 'privacy_ai_totals'
 ]
 
 function resolveDatabasePath(explicitPath) {

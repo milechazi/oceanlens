@@ -173,7 +173,7 @@ async function detail(req, res, ctx) {
 	const actor = resolveRequestActor(req, { requireWrite: false, required: false })
 	const guides = spotsRepo.listAllGuidesBySpot(spotId)
 	const relatedSpecies = spotsRepo.getOnlineSpeciesSummariesByIds(spot.relatedSpeciesIds)
-	const isFavorite = actor ? spotsRepo.isSpotFavorited(actor.actorKey, spotId) : false
+	const isFavorite = actor ? spotsRepo.isSpotFavorited(actor.actorKey, spotId, actor.userId) : false
 	const checkinCount = spotsRepo.countSpotCheckins(spotId)
 
 	sendOk(
@@ -224,7 +224,7 @@ async function addFavorite(req, res, ctx) {
 async function removeFavorite(req, res, ctx) {
 	const actor = resolveRequestActor(req, { requireWrite: true, required: true })
 	const spotId = parsePositiveInt(ctx.params.id, 'id', '观察点不存在')
-	const result = spotsRepo.removeSpotFavorite(actor.actorKey, spotId)
+	const result = spotsRepo.removeSpotFavorite(actor.actorKey, spotId, actor.userId)
 	sendOk(res, result)
 }
 

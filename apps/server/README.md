@@ -66,7 +66,7 @@ $env:PORT=3100; node server/index.js
 | --- | --- | --- |
 | `HOST` | `127.0.0.1` | 真机联调 / 部署改成 `0.0.0.0` |
 | `PORT` | `3000` | 端口，改了要同步改前端代理与 `CORS_ORIGINS` |
-| `TRUST_PROXY` | `0` | 设 `1` 时从 `X-Forwarded-For` 第一段取客户端 IP（Nginx 反代必须设） |
+| `TRUST_PROXY` | `0` | 默认取直连地址。设 `1` 仅信任本机代理（`127.0.0.1`、`::1`），从右向左读取 `X-Forwarded-For`，遇首个非受信地址即停止，缺失或遇非法跳点时回退直连地址 |
 | `DATA_DIR` | `server/data` | 数据库与 `secret.key` 所在目录 |
 | `DB_PATH` | `<DATA_DIR>/app.db` | SQLite 文件路径 |
 | `AUTH_SECRET` | 自动生成 | 留空则首次启动随机生成并写入 `data/secret.key` |
@@ -108,6 +108,14 @@ $env:PORT=3100; node server/index.js
 | `AI_GUEST_DAILY_LIMIT` | `300` | 游客 AI 调用的全站每日总上限，超了返 `429` |
 
 > 模板里所有密钥位都是**空值或占位符**，仓库中不存在任何真实 Key。
+
+### 升级前核对主备模型网关
+
+普通问答和流式问答的主网关、备用网关均执行公网地址检查。原先连接本机代理、局域网或私有网络的部署，升级后对应请求会被拦截。即使主网关可用，备用网关配置错误也会导致故障切换失败。
+
+1. 分别核对 `LLM_BASE_URL` 和 `LLM_FALLBACK_BASE_URL` 的生效值，进程环境变量优先于 `apps/server/.env`。未启用备用网关可留空。只使用可信的公网 HTTP(S) 网关，生产使用 HTTPS。密钥放入对应的 API Key 变量，不要写入 URL。
+2. 排除 `localhost`、`.local`、`.internal`、`.home.arpa` 及回环、私网、链路本地和保留 IP。在部署环境核对每个域名的全部 IPv4 和 IPv6 解析结果，只要有一个受限地址，请求就会被拒绝。直接配置最终接口基址，跨源重定向会被拦截。若依赖内网网关，升级前先与运维确认合规的公网服务入口，勿直接暴露内网服务或放宽用户自定义地址校验。
+3. 启动时查看 `[config] LLM_BASE_URL` 或 `[config] LLM_FALLBACK_BASE_URL` 警告。配置加载仅离线检查地址格式、内嵌凭据、受限域名和 IP，不阻止服务启动。没有警告也不能证明网关可用，DNS 解析与重定向在请求时检查。
 
 ---
 
@@ -436,7 +444,7 @@ npm test
 | 静态页 404 / 样式丢失 | `PUBLIC_DIR` 指的不是 H5 构建产物根目录 |
 | 物种接口返回空列表 | `SEED_DIR` 下没有 `species.json` / `groups.json` |
 | 配图 404 | `SEED_DIR/media` 缺文件；文件名只允许 `[A-Za-z0-9._-]` |
-| 反代后限流失效 | 设 `TRUST_PROXY=1`，并让 Nginx 传 `X-Forwarded-For` |
+| 反代后限流失效 | 本机反代应覆盖 `X-Forwarded-For` 或在右侧追加实际对端地址，确认后再开启 `TRUST_PROXY=1`。跨主机反代按直连代理 IP 限流 |
 
 ---
 

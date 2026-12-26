@@ -1,4 +1,5 @@
 const db = require('../core/db')
+const { assertCurrentAccount, revokeAccountSessions } = require('../core/account-sessions')
 const rate = require('../core/rate-limit')
 const { readBody, sendOk } = require('../core/http')
 const { requireUser, requireActiveUser } = require('../core/auth')
@@ -15,6 +16,7 @@ const {
 async function profile(req, res) {
 	const row = requireActiveUser(req)
 	const body = await readBody(req)
+	assertCurrentAccount(row)
 	// 严格白名单只读取允许用户自行修改的 3 个字段，显式忽略 status 等敏感字段防越权
 	const patch = {}
 	const errors = []
@@ -68,6 +70,7 @@ async function stats(req, res) {
 async function password(req, res) {
 	const row = requireActiveUser(req)
 	const body = await readBody(req)
+	assertCurrentAccount(row)
 	const oldPassword = asString(body.oldPassword)
 	const newPassword = asString(body.newPassword)
 
@@ -104,18 +107,15 @@ async function password(req, res) {
 	sendOk(res, { changed: true })
 }
 
-/**
- * 注销账号：验密后删除用户、收藏与识别历史。
- * 演示账号删掉后立即重建，避免答辩前误删无法登录；旧 token 仍然失效。
- */
+// 停用账号也可本人验密注销。读取请求体期间会话可能已被撤销。
 async function deleteAccount(req, res) {
-	const row = requireActiveUser(req)
+	requireUser(req, { trackDevice: false })
+	const body = await readBody(req)
+	const row = requireUser(req, { trackDevice: false })
 	const key = 'del-account:' + row.id
 	if (rate.tooMany(key, 5, 60 * 1000)) {
 		throw new HttpError(CODES.RATE_LIMIT, '操作太频繁，请稍后再试', 429)
 	}
-
-	const body = await readBody(req)
 	const password = asString(body.password)
 	if (!password) {
 		throw new HttpError(CODES.PARAM, '请输入密码', 400)
@@ -125,12 +125,12 @@ async function deleteAccount(req, res) {
 		throw new HttpError(CODES.BAD_CREDENTIALS, '密码不正确', 400)
 	}
 
-	rate.reset(key)
 	if (db.isDemoUsername(row.username)) {
 		db.resetDemoAccount(row)
 	} else {
-		db.deleteAccount(row.id)
+		db.deleteAccount(row.id, row.token_version)
 	}
+	revokeAccountSessions(row.id)
 	sendOk(res, { deleted: true })
 }
 

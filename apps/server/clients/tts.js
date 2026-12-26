@@ -38,8 +38,10 @@ function cacheSet(key, buffer) {
 	}
 }
 
-async function fetchAudio(url, options = {}) {
-	const res = await fetch(url, Object.assign({ signal: AbortSignal.timeout(TIMEOUT) }, options))
+async function fetchAudio(url, signal, options = {}) {
+	signal?.throwIfAborted()
+	const timeout = AbortSignal.timeout(TIMEOUT)
+	const res = await fetch(url, { ...options, signal: signal ? AbortSignal.any([signal, timeout]) : timeout })
 	const type = String(res.headers.get('content-type') || '')
 	const buffer = Buffer.from(await res.arrayBuffer())
 	if (!res.ok) throw new Error('HTTP ' + res.status)
@@ -48,8 +50,8 @@ async function fetchAudio(url, options = {}) {
 	return buffer
 }
 
-async function baiduTts(text) {
-	const token = await getAccessToken()
+async function baiduTts(text, signal) {
+	const token = await getAccessToken(signal)
 	const form = new URLSearchParams({
 		tex: text,
 		tok: token,
@@ -62,24 +64,25 @@ async function baiduTts(text) {
 		per: '0',
 		aue: '3'
 	})
-	return fetchAudio(BAIDU_TTS_URL, {
+	return fetchAudio(BAIDU_TTS_URL, signal, {
 		method: 'POST',
 		headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
 		body: form.toString()
 	})
 }
 
-async function youdaoFallback(text) {
-	return fetchAudio(YOUDAO_TTS_URL + '?le=zh&audio=' + encodeURIComponent(text))
+async function youdaoFallback(text, signal) {
+	return fetchAudio(YOUDAO_TTS_URL + '?le=zh&audio=' + encodeURIComponent(text), signal)
 }
 
-async function baiduFanyiFallback(text) {
+async function baiduFanyiFallback(text, signal) {
 	return fetchAudio(
-		BAIDU_FANYI_TTS_URL + '?lan=zh&spd=5&source=web&text=' + encodeURIComponent(text)
+		BAIDU_FANYI_TTS_URL + '?lan=zh&spd=5&source=web&text=' + encodeURIComponent(text), signal
 	)
 }
 
-async function synthesizeWithMeta(text) {
+async function synthesizeWithMeta(text, signal) {
+	signal?.throwIfAborted()
 	const startedAt = Date.now()
 	const key = cacheKey(text)
 	const cached = cacheGet(key)
@@ -97,17 +100,19 @@ async function synthesizeWithMeta(text) {
 	}
 
 	const channels = []
-	if (isBaiduConfigured()) channels.push(['baidu', () => baiduTts(text)])
-	channels.push(['youdao', () => youdaoFallback(text)])
-	channels.push(['baidu-fanyi', () => baiduFanyiFallback(text)])
+	if (isBaiduConfigured()) channels.push(['baidu', baiduTts])
+	channels.push(['youdao', youdaoFallback])
+	channels.push(['baidu-fanyi', baiduFanyiFallback])
 
 	let buffer = null
 	let usedChannel = ''
 	let channelIndex = -1
 	for (let i = 0; i < channels.length; i += 1) {
+		signal?.throwIfAborted()
 		const [name, run] = channels[i]
 		try {
-			buffer = await run()
+			buffer = await run(text, signal)
+			signal?.throwIfAborted()
 			if (buffer) {
 				usedChannel = name
 				channelIndex = i
@@ -115,6 +120,7 @@ async function synthesizeWithMeta(text) {
 				break
 			}
 		} catch (error) {
+			signal?.throwIfAborted()
 			console.log('[tts] ' + name + ' failed: ' + ((error && error.message) || error))
 		}
 	}
@@ -122,6 +128,7 @@ async function synthesizeWithMeta(text) {
 	if (!buffer) {
 		throw new HttpError(CODES.UPSTREAM, '语音合成失败，请稍后再试', 502)
 	}
+	signal?.throwIfAborted()
 	cacheSet(key, buffer)
 	return {
 		buffer,

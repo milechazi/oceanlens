@@ -175,16 +175,139 @@ function bumpTokenVersion(id) {
 	getDb().prepare('UPDATE users SET token_version = token_version + 1 WHERE id = ?').run(id)
 }
 
-/** 注销时清空该用户的三张表记录（调用方负责事务）。 */
-function deleteUserRows(db, userId) {
-	db.prepare('DELETE FROM favorites WHERE user_id = ?').run(userId)
-	db.prepare('DELETE FROM recognitions WHERE user_id = ?').run(userId)
-	db.prepare('DELETE FROM users WHERE id = ?').run(userId)
+function relationConflict(count) {
+	return new HttpError(409, '账号仍有关联数据，请联系管理员处理', 409, {
+		data: { relatedCount: count }
+	})
 }
 
-/** 普通账号：连带收藏、历史一并删除。 */
-function deleteAccount(userId) {
-	transaction((db) => deleteUserRows(db, String(userId)))
+function addCount(db, metric, category, bucket, events) {
+	if (!events) return
+	db.prepare(`
+		INSERT INTO privacy_counts (metric, category, bucket, events) VALUES (?, ?, ?, ?)
+		ON CONFLICT(metric, category, bucket) DO UPDATE SET events = events + excluded.events
+	`).run(metric, Number(category) || 0, String(bucket || ''), Number(events))
+}
+
+function archiveAndDeleteAccountData(db, userId) {
+	const recognitionRows = db.prepare(`
+		SELECT species_id, COUNT(*) AS n FROM recognitions WHERE user_id = ? GROUP BY species_id
+	`).all(userId)
+	for (const row of recognitionRows) addCount(db, 'recognition', row.species_id, '', row.n)
+
+	const checkinRows = db.prepare(`
+		SELECT spot_id,
+			CASE WHEN distance_m < 100 THEN '0-99' WHEN distance_m < 500 THEN '100-499' ELSE '500+' END AS bucket,
+			COUNT(*) AS n
+		FROM checkins
+		WHERE (user_id = ? AND actor_key IN ('', ?)) OR (user_id = '' AND actor_key = ?)
+		GROUP BY spot_id, bucket
+	`).all(userId, 'u:' + userId, 'u:' + userId)
+	for (const row of checkinRows) addCount(db, 'checkin', row.spot_id, row.bucket, row.n)
+
+	const feedbackRows = db.prepare(`
+		SELECT CASE WHEN type IN ('bug', 'suggestion', 'data') THEN type ELSE 'other' END || '/' ||
+			CASE WHEN status IN ('pending', 'replied', 'resolved') THEN status ELSE 'unknown' END AS bucket,
+			COUNT(*) AS n FROM feedbacks WHERE user_id = ? GROUP BY bucket
+	`).all(userId)
+	for (const row of feedbackRows) addCount(db, 'feedback', 0, row.bucket, row.n)
+
+	const chatRows = db.prepare(`
+		SELECT CASE WHEN is_bad = 1 THEN 'bad' ELSE 'normal' END AS bucket, COUNT(*) AS n
+		FROM ai_chat_logs WHERE user_id = ? GROUP BY bucket
+	`).all(userId)
+	for (const row of chatRows) addCount(db, 'chat', 0, row.bucket, row.n)
+
+	const aiRows = db.prepare(`
+		SELECT kind, COUNT(*) AS calls,
+			SUM(status IN ('ok', 'fallback_ok', 'cache_hit')) AS successes,
+			SUM(status = 'error') AS errors, SUM(status = 'aborted') AS aborted,
+			SUM(fallback_used = 1) AS fallbacks, SUM(cache_hit = 1) AS cache_hits,
+			SUM(CASE WHEN latency_ms > 0 THEN latency_ms ELSE 0 END) AS latency_sum,
+			SUM(latency_ms > 0) AS latency_count,
+			SUM(CASE WHEN first_token_ms > 0 THEN first_token_ms ELSE 0 END) AS first_token_sum,
+			SUM(first_token_ms > 0) AS first_token_count,
+			SUM(prompt_tokens) AS prompt_tokens, SUM(completion_tokens) AS completion_tokens,
+			SUM(total_tokens) AS total_tokens, SUM(reasoning_chars) AS reasoning_chars,
+			SUM(CASE WHEN kind IN ('chat_http', 'chat_ws', 'provider_test') THEN reply_chars ELSE 0 END) AS reply_chars,
+			SUM(tool_call_count) AS tool_calls
+		FROM ai_call_logs WHERE user_id = ? GROUP BY kind
+	`).all(userId)
+	const saveAi = db.prepare(`
+		INSERT INTO privacy_ai_totals
+		(kind, calls, successes, errors, aborted, fallbacks, cache_hits, latency_sum, latency_count,
+		 first_token_sum, first_token_count, prompt_tokens, completion_tokens, total_tokens,
+		 reasoning_chars, reply_chars, tool_calls)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(kind) DO UPDATE SET
+		calls = calls + excluded.calls, successes = successes + excluded.successes,
+		errors = errors + excluded.errors, aborted = aborted + excluded.aborted,
+		fallbacks = fallbacks + excluded.fallbacks, cache_hits = cache_hits + excluded.cache_hits,
+		latency_sum = latency_sum + excluded.latency_sum, latency_count = latency_count + excluded.latency_count,
+		first_token_sum = first_token_sum + excluded.first_token_sum, first_token_count = first_token_count + excluded.first_token_count,
+		prompt_tokens = prompt_tokens + excluded.prompt_tokens, completion_tokens = completion_tokens + excluded.completion_tokens,
+		total_tokens = total_tokens + excluded.total_tokens, reasoning_chars = reasoning_chars + excluded.reasoning_chars,
+		reply_chars = reply_chars + excluded.reply_chars, tool_calls = tool_calls + excluded.tool_calls
+	`)
+	for (const row of aiRows) saveAi.run(row.kind, ...['calls', 'successes', 'errors', 'aborted', 'fallbacks', 'cache_hits', 'latency_sum', 'latency_count', 'first_token_sum', 'first_token_count', 'prompt_tokens', 'completion_tokens', 'total_tokens', 'reasoning_chars', 'reply_chars', 'tool_calls'].map(key => Number(row[key]) || 0))
+
+	db.prepare('DELETE FROM favorites WHERE user_id = ?').run(userId)
+	db.prepare('DELETE FROM recognitions WHERE user_id = ?').run(userId)
+	db.prepare('DELETE FROM feedbacks WHERE user_id = ?').run(userId)
+	db.prepare('DELETE FROM ai_chat_logs WHERE user_id = ?').run(userId)
+	db.prepare('DELETE FROM ai_call_logs WHERE user_id = ?').run(userId)
+	db.prepare(`DELETE FROM checkins WHERE (user_id = ? AND actor_key IN ('', ?)) OR (user_id = '' AND actor_key = ?)`).run(userId, 'u:' + userId, 'u:' + userId)
+	db.prepare(`DELETE FROM spot_favorites WHERE (user_id = ? AND actor_key IN ('', ?)) OR (user_id = '' AND actor_key = ?)`).run(userId, 'u:' + userId, 'u:' + userId)
+	db.prepare('UPDATE invite_codes SET used_by = \'\', used_at = NULL WHERE used_by = ?').run(userId)
+}
+
+// 发现新增的用户外键时先检查引用，防止 RESTRICT 抛出 500 或 CASCADE 静默删除。
+function countExtraReferences(db, userId) {
+	const references = db.prepare(`
+		SELECT m.name AS child, f."from" AS column_name, coalesce(f."to", 'id') AS parent_key
+		FROM sqlite_schema m JOIN pragma_foreign_key_list(m.name) f
+		WHERE m.type = 'table' AND f."table" = 'users' COLLATE NOCASE
+	`).all()
+	let count = 0
+	for (const ref of references) {
+		const quote = name => '"' + name.replaceAll('"', '""') + '"'
+		const row = db.prepare(`
+			SELECT count(*) AS n FROM ${quote(ref.child)} c JOIN users u
+			ON u.${quote(ref.parent_key)} = c.${quote(ref.column_name)} WHERE u.id = ?
+		`).get(userId)
+		count += row.n
+	}
+	return count
+}
+
+function deleteUserRows(db, userId, expectedVersion) {
+	const current = db.prepare('SELECT token_version FROM users WHERE id = ?').get(userId)
+	if (!current || (expectedVersion !== undefined && current.token_version !== expectedVersion)) {
+		throw new HttpError(CODES.UNAUTHORIZED, '登录已过期，请重新登录', 401)
+	}
+	const actorKey = 'u:' + userId
+	const conflicts = db.prepare(`
+		SELECT (
+			SELECT count(*) FROM checkins
+			WHERE (user_id = ? AND actor_key NOT IN ('', ?))
+			   OR (actor_key = ? AND user_id NOT IN ('', ?))
+		) + (
+			SELECT count(*) FROM spot_favorites
+			WHERE (user_id = ? AND actor_key NOT IN ('', ?))
+			   OR (actor_key = ? AND user_id NOT IN ('', ?))
+		) AS n
+	`).get(userId, actorKey, actorKey, userId, userId, actorKey, actorKey, userId)
+	if (conflicts.n) throw relationConflict(conflicts.n)
+
+	archiveAndDeleteAccountData(db, userId)
+	const remaining = countExtraReferences(db, userId)
+	if (remaining) throw relationConflict(remaining)
+	const deleted = db.prepare('DELETE FROM users WHERE id = ?').run(userId)
+	if (deleted.changes !== 1) throw new Error('注销账号失败')
+}
+
+function deleteAccount(userId, expectedVersion) {
+	transaction((db) => deleteUserRows(db, String(userId), expectedVersion))
 	return true
 }
 
@@ -193,7 +316,7 @@ function seedAccount(db, account, options = {}) {
 	const { salt, hash } = hashPassword('cxk123456')
 	const tokenVersion = Number(options.tokenVersion) || 0
 	db.prepare(`
-		INSERT OR REPLACE INTO users
+		INSERT INTO users
 			(id, username, nickname, student_id, avatar, bio, password_hash, password_salt, token_version, status, device_id, created_at, last_login_at)
 		VALUES
 			(?, ?, ?, ?, '', ?, ?, ?, ?, 1, '', ?, ?)
@@ -219,17 +342,17 @@ function seedAccount(db, account, options = {}) {
 function resetDemoAccount(user) {
 	const nextVersion = Number((user && user.token_version) || 0) + 1
 	transaction((db) => {
-		deleteUserRows(db, String(user.id))
+		deleteUserRows(db, String(user.id), user.token_version)
 		seedAccount(db, DEMO_ACCOUNT, { tokenVersion: nextVersion })
 	})
 	return true
 }
 
 function cleanupLegacySeedAccounts(db) {
-	const rows = db.prepare("SELECT id FROM users WHERE id LIKE 'u_seed_%' AND username <> ?")
+	const rows = db.prepare("SELECT id FROM users WHERE id GLOB 'u_seed_*' AND username <> ?")
 		.all(DEMO_ACCOUNT.username)
 	for (const row of rows) {
-		deleteUserRows(db, String(row.id))
+		deleteAccount(row.id)
 	}
 }
 
