@@ -51,6 +51,13 @@ function parseWindScaleMax(windScale) {
 	return Math.max(...matches.map((n) => Number(n) || 0))
 }
 
+function weatherFacts(now) {
+	const weatherText = String(now?.text || '').trim()
+	const windMax = parseWindScaleMax(now?.windScale)
+	const weatherKnown = Boolean(weatherText && weatherText !== '未知' && Number.isFinite(windMax))
+	return { weatherText, windMax, weatherKnown }
+}
+
 function resolveDegradedTtl(result, normalTtl) {
 	return result && result.degraded ? DEGRADED_TTL_MS : normalTtl
 }
@@ -203,10 +210,15 @@ async function getWeatherNow(lat, lng) {
 		async () => {
 			const res = await fetchQWeather('/v7/weather/now', { location: loc, lang: 'zh' })
 			if (!res.ok) return { degraded: true, reason: res.reason, data: null }
-			const now = res.json.now || {}
+			const now = res.json.now
+			if (res.empty || !now || typeof now !== 'object' || Array.isArray(now)) {
+				return { degraded: true, reason: '实时天气暂缺', data: null }
+			}
+			// 保留部分实况，雷雨或强风单独出现也能触发危险判定。
+			const { weatherKnown } = weatherFacts(now)
 			return {
-				degraded: false,
-				reason: '',
+				degraded: !weatherKnown,
+				reason: weatherKnown ? '' : '实时天气或风力暂缺',
 				data: {
 					obsTime: String(now.obsTime || ''),
 					temp: String(now.temp || ''),
@@ -339,19 +351,22 @@ async function getOceanTide(stationId, dateStr) {
 					tideHourly: []
 				}
 			}
-			const tideTable = (Array.isArray(res.json.tideTable) ? res.json.tideTable : []).map((t) => ({
+			const rawTable = Array.isArray(res.json.tideTable) ? res.json.tideTable : []
+			const rawHourly = Array.isArray(res.json.tideHourly) ? res.json.tideHourly : []
+			const tideTable = rawTable.filter(Boolean).map((t) => ({
 				fxTime: String(t.fxTime || ''),
 				height: String(t.height || ''),
 				type: String(t.type || '') // H=满潮, L=干潮
 			}))
-			const tideHourly = (Array.isArray(res.json.tideHourly) ? res.json.tideHourly : []).map((t) => ({
+			const tideHourly = rawHourly.filter(Boolean).map((t) => ({
 				fxTime: String(t.fxTime || ''),
 				height: String(t.height || '')
 			}))
+			const degraded = res.empty || !tideTable.length || tideTable.length !== rawTable.length || tideHourly.length !== rawHourly.length
 			return {
-				degraded: false,
+				degraded,
 				permissionDenied: false,
-				reason: '',
+				reason: degraded ? '潮汐数据缺失或不完整' : '',
 				tideTable,
 				tideHourly
 			}
@@ -388,9 +403,7 @@ function resolveNight(todaySun, nowMs) {
 
 // 潮时是独立观测事实。预警可单独触发停止，即使天气实况请求失败。
 function assessBeachRisk(weatherNow, warnings, suit) {
-	const weatherText = String(weatherNow?.text || '').trim()
-	const windMax = parseWindScaleMax(weatherNow?.windScale)
-	const weatherKnown = Boolean(weatherText && weatherText !== '未知' && Number.isFinite(windMax))
+	const { weatherText, windMax, weatherKnown } = weatherFacts(weatherNow)
 	const lowKnown = Boolean(suit.nextLowTide)
 	const severeWarning = warnings.find((warning) =>
 		/台风|大风|暴雨|雷电|海浪|风暴潮|冰雹|高温|寒潮|暴雪|霜冻|道路结冰|橙|红|orange|red|severe|extreme/i.test(
@@ -400,12 +413,13 @@ function assessBeachRisk(weatherNow, warnings, suit) {
 	const facts = { windMax, weatherKnown, severeWarning }
 	if (severeWarning || storm || windMax >= 7 || suit.level === 'danger') {
 		let reason = '海况危险'
-		if (severeWarning) reason = severeWarning.title || severeWarning.typeName || '严重气象预警'
+		if (severeWarning) reason = String(severeWarning.title || '').trim() || String(severeWarning.typeName || '').trim() || '严重气象预警'
 		else if (windMax >= 7) reason = '当前海风达 ' + weatherNow.windScale + ' 级'
 		else if (storm) reason = '当前天气为' + weatherText
 		return { ...facts, level: 'danger', label: '暂勿下滩 · 建议取消下滩', summary: reason + '，请远离滩涂、礁石和迎浪堤岸。' }
 	}
-	if (warnings.length || windMax >= 5 || /雨|雪|雾|霾|沙尘/.test(weatherText)) {
+	// 普通预警和部分天气信息不能替代完整实况，已知危险仍优先停止。
+	if (weatherKnown && (warnings.length || windMax >= 5 || /雨|雪|雾|霾|沙尘/.test(weatherText))) {
 		return {
 			...facts, level: 'caution', label: '暂勿下滩 · 请谨慎前往岸上观测点',
 			summary: windMax >= 5 ? '海风偏大 · 谨慎观测，请远离水线。' : '请留意气象预警和现场限制，远离水线。'
@@ -569,8 +583,8 @@ async function getCoastalWeatherBundle(lat, lng) {
 	const weatherDegraded = nowRes.degraded || warnRes.degraded || suitability.isNight === null
 
 	return {
-		degraded: weatherDegraded,
-		reason,
+		degraded: weatherDegraded || tidePayload.degraded,
+		reason: [reason, tidePayload.degraded && tidePayload.reason].filter(Boolean).join('；'),
 		city: cityRes.data || null,
 		weather: {
 			degraded: weatherDegraded,
