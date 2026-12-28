@@ -227,6 +227,16 @@
 		}
 	}
 
+	@media (prefers-reduced-motion: reduce) {
+		.tts-btn {
+			transition: none;
+		}
+
+		.wave {
+			animation: none;
+		}
+	}
+
 	.tts-label {
 		font-size: 22rpx;
 		font-weight: 600;
