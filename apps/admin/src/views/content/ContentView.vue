@@ -84,6 +84,9 @@ const speciesDialogVisible = shallowRef(false)
 const speciesSubmitting = shallowRef(false)
 const editingSpeciesId = shallowRef(null)
 const speciesFormRef = useTemplateRef('speciesFormRef')
+// Element Plus 的 close 在退出动画开始时触发，update:modelValue=false 要等动画结束。
+// 递增 epoch 会立即换掉上传器 key，让旧任务在关闭开始时失效；closed 仍只负责重置表单。
+const speciesUploadEpoch = shallowRef(0)
 
 const speciesForm = reactive({
   name: '',
@@ -127,6 +130,10 @@ function resetSpeciesForm() {
   speciesForm.status = 1
   speciesForm.sortOrder = 0
   speciesFormRef.value?.clearValidate()
+}
+
+function handleSpeciesClose() {
+  speciesUploadEpoch.value += 1
 }
 
 function openCreateSpecies() {
@@ -305,6 +312,8 @@ const articleDialogVisible = shallowRef(false)
 const articleSubmitting = shallowRef(false)
 const editingArticleId = shallowRef(null)
 const articleFormRef = useTemplateRef('articleFormRef')
+// 与物种弹窗一致：close 开始就换掉封面及全部章节上传器的 key。
+const articleUploadEpoch = shallowRef(0)
 // 章节在弹窗打开期间需要稳定身份；_key 仅用于列表渲染，不进入提交载荷。
 let nextSectionKey = 0
 
@@ -364,6 +373,10 @@ function resetArticleForm() {
   articleForm.sortOrder = 0
   articleForm.sections = []
   articleFormRef.value?.clearValidate()
+}
+
+function handleArticleClose() {
+  articleUploadEpoch.value += 1
 }
 
 function openCreateArticle() {
@@ -795,6 +808,7 @@ onMounted(() => {
       :title="editingSpeciesId ? '编辑海洋物种档案' : '新增海洋物种档案'"
       width="700px"
       :close-on-click-modal="false"
+      @close="handleSpeciesClose"
       @closed="resetSpeciesForm"
     >
       <el-form ref="speciesFormRef" :model="speciesForm" :rules="speciesRules" label-width="96px">
@@ -836,7 +850,7 @@ onMounted(() => {
           <el-col :span="24">
             <el-form-item label="物种封面" prop="image">
               <ImageUploader
-                :key="`species-${speciesDialogVisible}-${editingSpeciesId ?? 'new'}`"
+                :key="`species-${speciesDialogVisible}-${speciesUploadEpoch}-${editingSpeciesId ?? 'new'}`"
                 v-model="speciesForm.image"
               />
             </el-form-item>
@@ -875,6 +889,7 @@ onMounted(() => {
       :title="editingArticleId ? '编辑科普专栏文章' : '新增科普专栏文章'"
       width="800px"
       :close-on-click-modal="false"
+      @close="handleArticleClose"
       @closed="resetArticleForm"
     >
       <el-form ref="articleFormRef" :model="articleForm" :rules="articleRules" label-width="96px">
@@ -904,7 +919,7 @@ onMounted(() => {
           <el-col :span="24">
             <el-form-item label="封面图片" prop="coverImage">
               <ImageUploader
-                :key="`article-cover-${articleDialogVisible}-${editingArticleId ?? 'new'}`"
+                :key="`article-cover-${articleDialogVisible}-${articleUploadEpoch}-${editingArticleId ?? 'new'}`"
                 v-model="articleForm.coverImage"
               />
             </el-form-item>
@@ -960,7 +975,7 @@ onMounted(() => {
             <el-col :span="24">
               <el-form-item label="章节配图" label-width="76px">
                 <ImageUploader
-                  :key="`article-section-${articleDialogVisible}-${editingArticleId ?? 'new'}-${sec._key}`"
+                  :key="`article-section-${articleDialogVisible}-${articleUploadEpoch}-${editingArticleId ?? 'new'}-${sec._key}`"
                   v-model="sec.image"
                   placeholder="可选配图路径，如 /media/118-2.jpg 或上传新图"
                 />
