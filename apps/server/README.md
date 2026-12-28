@@ -38,7 +38,7 @@ v3.0 起再叠一层版本化 SQL 迁移引擎、多管理员认证与独立管�
 | 移动端 H5 | 仓库根 | `5180` / `8080` | `manifest.json` 的 `devServer.proxy` 已统一转发到 `127.0.0.1:3000` |
 | 移动端 App | 仓库根 | — | 无同源概念，直连 `config/env.js` 的 `SERVER_ORIGIN` |
 
-> **提示**：仓库根目录已提供双击即用的 `一键安装与启动.bat`（底层调用 `scripts/setup-and-start.ps1`），组员拿到代码后直接双击即可自动检测 Node 版本、生成 `.env`、执行迁移与 CSV 导入并启动服务。
+> **提示**：仓库根目录已提供双击即用的 `scripts/start.bat`（底层调用 `scripts/setup-and-start.ps1`）。普通启动会检测 Node 版本、生成 `.env`、执行迁移与 CSV 导入并启动服务。需要只读检查时使用 `-CheckOnly`，它只检查文件和目录，不创建配置、不写数据库、不安装依赖、不构建产物。
 
 ---
 
@@ -414,7 +414,7 @@ node "$env:UNI_HBUILDERX_PLUGINS\uniapp-cli-vite\node_modules\vite\bin\vite.js" 
 所有算法边界（Haversine 坐标顺序、魔数上传四道关、CSV BOM 与公式注入、Prompt 预算裁剪）与安全 8 项、防 SSRF 攻防均已统一收口在 `apps/server/tests/` 下，使用 Node 原生 `node:test` 运行：
 
 ```powershell
-# 仓库根目录运行全部 39 条单测
+# 仓库根目录运行 package.json 登记的后端单测
 npm test
 ```
 
