@@ -412,6 +412,9 @@ async function getCoastalWeatherAndTide({ place = '', lat, lng, datum = 'WGS84',
 	} else {
 		lines.push('- 实时天气：暂不可用（已优雅降级）')
 	}
+	if (warnings.length) {
+		lines.push(`- 生效气象预警：${warnings.map(formatWarning).filter(Boolean).join('、')}`)
+	}
 	if (tide.station && Array.isArray(tide.tideTable) && tide.tideTable.length) {
 		const tableStr = tide.tideTable.slice(0, 4)
 			.map((t) => `${t.type === 'L' ? '干潮' : '满潮'} ${String(t.fxTime || '').slice(11, 16)}(${t.height}m)`)
@@ -422,6 +425,11 @@ async function getCoastalWeatherAndTide({ place = '', lat, lng, datum = 'WGS84',
 	}
 	if (suit.label) {
 		lines.push(`- 赶海观测适宜度：${suit.label} —— ${suit.summary || ''}`)
+	}
+	if (riskLevel === 'stop') {
+		lines.push('- 综合风险：已确认危险海况，建议取消下滩并远离滩涂、礁石和迎浪岸线。')
+	} else if (riskLevel === 'unknown') {
+		lines.push('- 综合风险：海况未知，暂缓下滩并先核实当地气象与官方潮汐信息。')
 	}
 	if (ctx.nearestSpot) {
 		lines.push(`- 最近精选观察点：${ctx.nearestSpot.name}（距此 ${ctx.nearestSpot.distanceText}，潮汐提示：${ctx.nearestSpot.tideTip || '退潮前后观察'}）`)
@@ -472,7 +480,8 @@ async function getCoastalWeatherAndTide({ place = '', lat, lng, datum = 'WGS84',
 	const shortSummary = [
 		resolvedName || locName,
 		now ? `${now.text} ${now.temp}℃ ${now.windDir || '风向暂缺'}${windScaleText || '风力资料暂缺'}` : '海况已查',
-		suit.nextLowTide ? `干潮 ${suit.nextLowTide.time}` : ''
+		suit.nextLowTide ? `干潮 ${suit.nextLowTide.time}` : '',
+		riskLevel === 'stop' ? '建议取消下滩' : (riskLevel === 'unknown' ? '海况未知 · 暂缓下滩' : '')
 	].filter(Boolean).join(' · ')
 
 	return {
@@ -768,13 +777,14 @@ function deriveCoastalRiskLevel({ now, suitability, warnings } = {}) {
 	const weatherText = String((now && now.text) || '')
 	const windMax = parseWindScaleMax(now ? now.windScale : null)
 	const windKnown = windMax !== null
-	const severeWarning = activeWarnings.some((item) => /台风|大风|暴雨|雷电|海浪|风暴潮|冰雹|高温|寒潮|暴雪|霜冻|道路结冰|橙|红/.test(`${formatWarning(item)} ${item.typeName || ''} ${item.level || ''} ${item.severity || ''}`))
+	const severeWarning = activeWarnings.some((item) => /台风|大风|暴雨|雷电|海浪|风暴潮|冰雹|高温|寒潮|暴雪|霜冻|道路结冰|橙|红|orange|red|severe|extreme/i.test(`${formatWarning(item)} ${item.typeName || ''} ${item.level || ''} ${item.severity || ''} ${item.severityColor || ''}`))
 	const stormy = /暴雨|雷阵雨|台风|冰雹|暴雪|雷暴大风|强对流|狂风/.test(weatherText)
-	const danger = Boolean(now && (suit.level === 'danger' || (windKnown && windMax >= 7) || severeWarning || stormy))
+	// 严重预警和上游 danger 是独立于天气实况的已知危险证据：实况超时也必须保留 stop。
+	const danger = Boolean(suit.level === 'danger' || severeWarning || stormy || (windKnown && windMax >= 7))
 	const caution = Boolean(now && !danger && (suit.level === 'caution' || (windKnown && windMax >= 5) || /雨|雷/.test(weatherText) || activeWarnings.length > 0 || /雪|雾|霾|沙尘/.test(weatherText) || suit.isNight))
-	if (!now) return 'unknown'
 	// 已知危险/灾害预警优先保留；其余场景缺可靠风力时不能把 0 级回退当成安全结论。
 	if (danger) return 'stop'
+	if (!now) return 'unknown'
 	if (!windKnown || !suit.level || suit.level === 'unknown') return 'unknown'
 	return caution ? 'caution' : 'go'
 }
