@@ -333,6 +333,9 @@
 				// 统计一律按当前用户取：登录看自己的，未登录看游客缓存
 				const user = this.userStore.userInfo
 				const uid = this.isLoggedIn && user ? user.id : ''
+				// 每次刷新领一个代次：退出登录/切换账号后，旧用户的迟到统计不得写回当前页面
+				const seq = (this._statsSeq || 0) + 1
+				this._statsSeq = seq
 				this.recognizeCount = countLocalHistory(uid)
 				this.favoriteCount = countFavorites(uid)
 				this.serverJoinDays = 0
@@ -340,10 +343,13 @@
 				if (AUTH_MODE === 'http' && this.isLoggedIn) {
 					try {
 						const stats = await fetchStats()
+						const currentUser = this.userStore.userInfo
+						if (seq !== this._statsSeq || !this.isLoggedIn || !currentUser || String(currentUser.id) !== String(uid)) return
 						this.favoriteCount = Number(stats.favoriteCount) || 0
 						this.recognizeCount = Number(stats.recognizeCount) || 0
 						this.serverJoinDays = Number(stats.joinDays) || 0
 					} catch (e) {
+						if (seq !== this._statsSeq) return
 						// 后端不可用就保留本地统计，页面不崩
 						logWarn('[profile] 读取服务端统计失败', e)
 					}
