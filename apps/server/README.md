@@ -88,8 +88,8 @@ $env:PORT=3100; node server/index.js
 
 | 变量 | 默认 | 说明 |
 | --- | --- | --- |
-| `ADMIN_USER` | `admin` | 留空即用默认值；首次启动作为默认管理员种子 |
-| `ADMIN_PASS` | 见下 | 留空即用代码内置兜底值（仅本机演示）；**生产必须显式改成 8–64 位含字母+数字的强密码** |
+| `ADMIN_USER` | `admin` | 留空即用默认用户名；首次建号必须显式配置 `ADMIN_PASS` |
+| `ADMIN_PASS` | 必填 | 首次建号必须配置。缺少时拒绝初始化，不使用代码内置口令。生产环境应使用 8–64 位含字母和数字的强密码 |
 
 **AI 与识别（密钥只填在 `server/.env`）**
 
@@ -133,7 +133,7 @@ node server/index.js
 1. 创建 `server/data/`；
 2. 生成 `server/data/secret.key`（token 签名密钥）；
 3. 建库并执行 `server/migrations/` 下全部 SQL（v3.0 走带 SHA-256 校验的迁移引擎，记录在 `schema_migrations` 表）；
-4. 写入演示普通用户 `demo / cxk123456`（昵称「观海探索者」）与默认管理员 `admin`；
+4. 写入演示普通用户 `demo / cxk123456`（昵称「观海探索者」）；若管理员表为空，必须使用 `.env` 中显式配置的 `ADMIN_USER` / `ADMIN_PASS` 创建管理员，缺少 `ADMIN_PASS` 时拒绝初始化；
 5. 若 `server/seed/` 下有 `species.json` / `groups.json`，自动导入物种与群系（日志 `[db] loaded 150 species from seed`）；
 6. `articles` 表为空时，从 `articles-data.js` 幂等种子化科普专栏。
 
@@ -180,7 +180,7 @@ npm run dev          # Vite dev server，默认 http://127.0.0.1:5173
 - `vite.config.js` 已把 `/api`、`/uploads`、`/media` 代理到 `http://127.0.0.1:3000`，所以**后端必须先起来**；
 - 若后端换了端口，改 `admin-web/vite.config.js` 里的 `server.proxy`；
 - 生产构建 `npm run build`，产物在 `admin-web/dist/`，`base` 默认 `/admin/`；
-- 登录用 `.env` 里的 `ADMIN_USER` / `ADMIN_PASS`——**没改过配置就是用代码内置的演示默认值**（见 `server/config.js` 的兜底常量）。该默认值只为本机课堂演示存在，**任何对外环境上线前都必须改掉**；
+- 登录用 `.env` 里的 `ADMIN_USER` / `ADMIN_PASS`。首次建号缺少 `ADMIN_PASS` 时启动失败，不存在代码内置演示默认值；
 - 管理端的 Token 存在 `sessionStorage`，关掉标签页即失效，这是故意的：后台不留长期凭证。
 
 > 管理端页面调的是 `/api/admin/*`，与移动端用户的 `/api/user/*` 是两套完全独立的鉴权，普通用户 Token 访问管理端接口会拿到 **403**。
@@ -376,7 +376,7 @@ node "$env:UNI_HBUILDERX_PLUGINS\uniapp-cli-vite\node_modules\vite\bin\vite.js" 
 - 密钥：`server/data/secret.key`
 - 上传目录：`server/uploads/YYYYMM/`（v3.0，`UPLOAD_DIR` 可改）。⚠️ 它是**运行时生成的数据**，不要提交：当前 `.gitignore` 只忽略了 `server/.env` 与 `server/data/`，**还没忽略 `server/uploads/`**，提交前请确认 `git status` 里没有它
 - 演示普通账号：`demo / cxk123456`（昵称「观海探索者」、不存学号）；注销后自动重建
-- 默认管理员：`admin` / `.env` 的 `ADMIN_PASS`（未改配置时用代码内置兜底值）；存 `scrypt` 哈希，改密后旧 token 立即失效
+- 默认管理员：用户名由 `ADMIN_USER` 配置，首次建号必须填写 `.env` 的 `ADMIN_PASS`，缺失时拒绝初始化；密码存 `scrypt` 哈希，改密后旧 token 立即失效
 - 知识库种子：`server/seed/species.json`、`groups.json`、`media/`
 - 重置数据：停服务，删除 `server/data/app.db*`，重启自动重建并重新导入种子
 - 只更新知识库：替换 `server/seed` 下的 JSON 后重启，`updated_at` 有变化会自动重导入
