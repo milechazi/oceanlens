@@ -17,7 +17,7 @@ $EnvExample = Join-Path $ServerDir '.env.example'
 function Write-Banner {
     Write-Host ''
     Write-Host '======================================================================' -ForegroundColor Cyan
-    Write-Host '   观海识物 OceanLens v3.0.0 · 一键环境检测、初始化与三端启动助手' -ForegroundColor Cyan
+    Write-Host '   观海识物 OceanLens v4.3.0 · 环境检测、初始化与三端启动助手' -ForegroundColor Cyan
     Write-Host '   技术栈：Node 24（零第三方依赖）+ 内置 SQLite + Vue 3 管理端 + uni-app' -ForegroundColor DarkCyan
     Write-Host '======================================================================' -ForegroundColor Cyan
     Write-Host ("项目目录：{0}" -f $RootDir) -ForegroundColor Gray
@@ -104,6 +104,42 @@ function Ensure-NodeRuntime {
     exit 1
 }
 
+function Invoke-ReadOnlyCheck {
+    Write-Step '2/5' '只读检查运行条件（不会创建配置、写数据库、安装依赖或构建）'
+    $failed = $false
+
+    if (Test-Path -LiteralPath $EnvFile) {
+        Write-Ok '已找到 server/.env'
+    } elseif (Test-Path -LiteralPath $EnvExample) {
+        Write-Warn '未找到 server/.env。普通启动会复制模板，CheckOnly 不会写入。'
+    } else {
+        Write-Fail '未找到 server/.env 或 server/.env.example'
+        $failed = $true
+    }
+
+    if (Test-Path -LiteralPath (Join-Path $AdminDir 'package.json')) {
+        Write-Ok '已找到 apps/admin/package.json'
+    } else {
+        Write-Fail '未找到 apps/admin/package.json'
+        $failed = $true
+    }
+
+    if (Test-Path -LiteralPath (Join-Path $AdminDir 'node_modules')) {
+        Write-Ok 'apps/admin/node_modules 已存在'
+    } else {
+        Write-Warn 'apps/admin/node_modules 尚未安装。CheckOnly 不会安装依赖。'
+    }
+
+    if (Test-Path -LiteralPath (Join-Path $AdminDir 'dist\index.html')) {
+        Write-Ok 'apps/admin/dist 已存在'
+    } else {
+        Write-Warn 'apps/admin/dist 尚未构建。CheckOnly 不会构建产物。'
+    }
+
+    if ($failed) { exit 1 }
+    Write-Ok '只读检查完成，未执行初始化写入'
+}
+
 function Ensure-EnvFile {
     Write-Step '2/5' '检查后端配置文件 server/.env'
     if (Test-Path -LiteralPath $EnvFile) {
@@ -145,13 +181,13 @@ function Initialize-Database {
             exit 1
         }
 
-        Write-Host '  -> 执行 16 张表健康验库（node server/scripts/verify-db.js）...' -ForegroundColor Gray
+        Write-Host '  -> 按当前迁移链执行数据库健康验库（node server/scripts/verify-db.js）...' -ForegroundColor Gray
         & node (Join-Path $ServerDir 'scripts\verify-db.js')
         if ($LASTEXITCODE -ne 0) {
             Write-Fail '验库未通过！'
             exit 1
         }
-        Write-Ok 'SQLite 数据库 16 张表与全量种子数据均已就绪（免装 MySQL，单文件存于 server/data/app.db）'
+        Write-Ok 'SQLite 数据库已按当前迁移链和种子数据完成初始化（免装 MySQL，单文件存于 server/data/app.db）'
     } finally {
         Pop-Location
     }
@@ -215,11 +251,10 @@ function Get-PowerShellExe {
 
 function Show-AccessSummary {
     Write-Host ''
-    Write-Host '---------------------- 常用访问地址与默认测试账号 ----------------------' -ForegroundColor Green
+    Write-Host '---------------------- 常用访问地址 ----------------------' -ForegroundColor Green
     Write-Host '  后端健康检查   ：http://127.0.0.1:3000/api/health'
     Write-Host '  新版管理后台   ：http://127.0.0.1:3000/admin/ （开发热更新为 http://127.0.0.1:5173）'
-    Write-Host '  管理员默认账号 ：admin / 密码见 server/.env 中 ADMIN_PASS（默认 OceanAdmin@2026）'
-    Write-Host '  移动端演示账号 ：demo / cxk123456（登录页点“填入演示账号”填验证码 10086）'
+    Write-Host '  管理员账号     ：由 server/.env 中 ADMIN_USER / ADMIN_PASS 配置'
     Write-Host '  移动端 H5/App  ：用 HBuilderX 打开本仓库根目录 -> 运行 -> 运行到浏览器 / 手机'
     Write-Host '------------------------------------------------------------------------' -ForegroundColor Green
     Write-Host ''
@@ -232,7 +267,7 @@ function Start-InteractiveMenu {
     while ($true) {
         Write-Host '  [1] 一键启动后端 + 新版管理台（端口 3000，推荐日常演示与联调）' -ForegroundColor White
         Write-Host '  [2] 双开开发模式：后端（3000）+ admin-web 热更新（5173，推荐林圳荣开发用）' -ForegroundColor White
-        Write-Host '  [3] 一键自检：运行 39 条自动化单测 + 5 个原理微实验（推荐赖星州验收用）' -ForegroundColor White
+        Write-Host '  [3] 一键自检：运行 package.json 中登记的自动化检查（需另行授权）' -ForegroundColor White
         Write-Host '  [4] 重新构建 admin-web 静态产物（改完管理端代码后刷新 3000/admin/）' -ForegroundColor White
         Write-Host '  [0] 退出助手' -ForegroundColor Gray
         Write-Host ''
@@ -242,7 +277,7 @@ function Start-InteractiveMenu {
         switch ($choice.Trim()) {
             '1' {
                 Write-Host ''
-                Write-Host '正在启动观海识物 v3.0 后端服务（按 Ctrl+C 可停止）...' -ForegroundColor Cyan
+                Write-Host '正在启动观海识物 v4.3.0 后端服务（按 Ctrl+C 可停止）...' -ForegroundColor Cyan
                 Write-Host '启动成功后，浏览器打开：http://127.0.0.1:3000/admin/' -ForegroundColor Green
                 Push-Location -LiteralPath $RootDir
                 try {
@@ -327,14 +362,11 @@ function Start-InteractiveMenu {
 
 Write-Banner
 Ensure-NodeRuntime
+if ($CheckOnly) {
+    Invoke-ReadOnlyCheck
+    exit 0
+}
 Ensure-EnvFile
 Initialize-Database
 Ensure-AdminWeb
-
-if ($CheckOnly) {
-    Write-Step '5/5' 'CheckOnly 模式检测完成'
-    Show-AccessSummary
-    exit 0
-}
-
 Start-InteractiveMenu

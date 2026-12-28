@@ -112,7 +112,7 @@ module.exports = {
 	AI_GUEST_DAILY_LIMIT: Number(process.env.AI_GUEST_DAILY_LIMIT) || 300,
 	// 独立管理后台账号（仅服务端校验，密钥不进入前端/仓库）
 	ADMIN_USER: String(process.env.ADMIN_USER || 'admin').trim(),
-	ADMIN_PASS: String(process.env.ADMIN_PASS || 'OceanAdmin@2026').trim(),
+	ADMIN_PASS: String(process.env.ADMIN_PASS || '').trim(),
 	// v3.0 GPS 打卡默认半径（米）、上传目录与大小上限、运行环境
 	CHECKIN_RADIUS_M: Number(process.env.CHECKIN_RADIUS_M) > 0
 		? Math.round(Number(process.env.CHECKIN_RADIUS_M))
