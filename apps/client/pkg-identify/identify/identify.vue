@@ -256,6 +256,15 @@
 			// 递增页面代次：同一实例重新进入时也不与旧选图/读取/识别回调撞号
 			this._pageGen = (this._pageGen || 0) + 1
 			this._pageUnloaded = false
+			// 新一轮显式初始化本轮状态：复用实例时不能被上一轮未收尾的 isRecognizing 卡死；
+			// 旧请求的 finally 仍因代次不匹配而不会改动新一轮。
+			this._imageSeq = (this._imageSeq || 0) + 1
+			this.isRecognizing = false
+			this.errorMessage = ''
+			this.resultData = null
+			this.imagePath = ''
+			this.thumbData = ''
+			this.base64Data = ''
 		},
 		onShow() {
 			this.settingsStore.applyToDom()
@@ -337,26 +346,31 @@
 			prepareImage(filePath, fileObj) {
 				if (this._pageUnloaded) return
 				const gen = this._pageGen
+				const imageGen = (this._imageSeq || 0) + 1
+				this._imageSeq = imageGen
+				const isImageGone = () => this.isPageGone(gen) || imageGen !== this._imageSeq
 				uni.showLoading({ title: '处理图片中...' });
 
 				// #ifdef H5
 				if (!fileObj) {
-					if (this.isPageGone(gen)) return
+					if (isImageGone()) return
 					uni.hideLoading();
 					this.fail('图片读取失败');
 					return;
 				}
 				const reader = new FileReader();
 				reader.onload = async (e) => {
-					if (this.isPageGone(gen)) return
+					if (isImageGone()) return
 					this.base64Data = String((e && e.target && e.target.result) || '');
 					// 生成持久缩略图（H5 的 blob 地址刷新即失效，不能存历史）
-					this.thumbData = await this.makeThumb(fileObj);
-					if (this.isPageGone(gen)) return
+					// 先用局部变量接结果，确认仍属于当前页面/当前选图后才能写入
+					const thumb = await this.makeThumb(fileObj);
+					if (isImageGone()) return
+					this.thumbData = thumb;
 					uni.hideLoading();
 				};
 				reader.onerror = () => {
-					if (this.isPageGone(gen)) return
+					if (isImageGone()) return
 					uni.hideLoading();
 					this.fail('图片读取失败');
 				};
@@ -365,7 +379,7 @@
 
 				// #ifdef APP-PLUS
 				this.compressAndRead(filePath, (compressedPath, dataUrl) => {
-					if (this.isPageGone(gen)) return
+					if (isImageGone()) return
 					this.imagePath = compressedPath;
 					this.base64Data = dataUrl;
 					// 240px 缩略图：历史列表里的 data URL 必须足够小
@@ -374,25 +388,25 @@
 						compressedWidth: 240,
 						quality: 70,
 						success: (thumbRes) => {
-							if (this.isPageGone(gen)) return
+							if (isImageGone()) return
 							this.readAsFileUrl(thumbRes.tempFilePath, (thumbUrl) => {
-								if (this.isPageGone(gen)) return
+								if (isImageGone()) return
 								this.thumbData = thumbUrl;
 								uni.hideLoading();
 							}, () => {
-								if (this.isPageGone(gen)) return
+								if (isImageGone()) return
 								this.thumbData = '';
 								uni.hideLoading();
 							});
 						},
 						fail: () => {
-							if (this.isPageGone(gen)) return
+							if (isImageGone()) return
 							this.thumbData = '';
 							uni.hideLoading();
 						}
 					});
 				}, () => {
-					if (this.isPageGone(gen)) return
+					if (isImageGone()) return
 					uni.hideLoading();
 					this.fail('图片读取失败');
 				});
@@ -400,13 +414,13 @@
 
 				// #ifdef MP
 				this.compressAndRead(filePath, (compressedPath, dataUrl) => {
-					if (this.isPageGone(gen)) return
+					if (isImageGone()) return
 					this.imagePath = compressedPath;
 					this.base64Data = dataUrl;
 					this.thumbData = '';
 					uni.hideLoading();
 				}, () => {
-					if (this.isPageGone(gen)) return
+					if (isImageGone()) return
 					uni.hideLoading();
 					this.fail('图片读取失败');
 				});
