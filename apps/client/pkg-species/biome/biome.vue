@@ -108,8 +108,16 @@
 								<text class="chain-step">第 {{ index + 1 }} 阶</text>
 							</view>
 							<text class="chain-level">{{ node.level }}</text>
-							<view class="chain-names-pill" v-if="node.names">
-								<text class="chain-names">{{ node.names }}</text>
+							<view class="chain-pills" v-if="node.names">
+								<view
+									class="chain-names-pill"
+									:class="{ linked: chainIds[name] }"
+									v-for="name in splitNames(node.names)"
+									:key="name"
+									@click="goSpecies({ id: chainIds[name] })"
+								>
+									<text class="chain-names">{{ name }}{{ chainIds[name] ? ' ›' : '' }}</text>
+								</view>
 							</view>
 							<text class="chain-desc" v-if="node.desc">{{ node.desc }}</text>
 						</view>
@@ -197,7 +205,7 @@
 </template>
 
 <script>
-	import { fetchBiomeDetail } from '@/api/species.js'
+	import { fetchBiomeDetail, fetchSpeciesList } from '@/api/species.js'
 	import { ROUTES } from '@/config/routes.js'
 	import { go, back } from '@/utils/router.js'
 	import { toast } from '@/utils/toast.js'
@@ -279,6 +287,8 @@
 				videoMuted: true,
 				iucnOptions: IUCN_OPTIONS,
 				iucn: '',
+				/** 食物链里图鉴已收录的物种：名称 -> id */
+				chainIds: {},
 				speciesList: [],
 				speciesTotal: 0,
 				page: 1,
@@ -380,6 +390,7 @@
 				try {
 					const detail = await fetchBiomeDetail(this.biomeKey, { page: 1, pageSize: this.pageSize, iucn: this.iucn })
 					this.biome = detail
+					this.linkChainSpecies(detail.foodChain)
 					this.speciesList = (detail.species && detail.species.list) || []
 					this.speciesTotal = (detail.species && detail.species.total) || 0
 					this.hasMore = !!(detail.species && detail.species.hasMore)
@@ -390,6 +401,22 @@
 				} finally {
 					this.loading = false
 				}
+			},
+			splitNames(names) {
+				return String(names || '').split(/[·、，,\/]/).map((item) => item.trim()).filter(Boolean)
+			},
+			/** 只认中文名或别名完全一致，避免跳错物种 */
+			async linkChainSpecies(chain) {
+				const names = [].concat(...(chain || []).map((node) => this.splitNames(node.names)))
+				await Promise.all(names.map(async (name) => {
+					try {
+						const res = await fetchSpeciesList({ keyword: name, pageSize: 10 })
+						const hit = res.data.find((item) => item.name === name || (item.aliases || []).indexOf(name) >= 0)
+						if (hit) this.chainIds = Object.assign({}, this.chainIds, { [name]: hit.id })
+					} catch (e) {
+						// 查不到就保持普通文字，不影响群系页
+					}
+				}))
 			},
 			async selectIucn(code) {
 				this.iucn = this.iucn === code ? '' : code
@@ -1087,4 +1114,7 @@
 	[data-texture="abyss"] .hl-warn {
 		color: #FF8C80;
 	}
+
+	.chain-pills { display: flex; flex-wrap: wrap; gap: 12rpx; }
+	.chain-names-pill.linked { background: linear-gradient(135deg, #79eff2, #93ffc9); box-shadow: 0 4rpx 14rpx rgba(0, 0, 0, 0.18); }
 </style>
