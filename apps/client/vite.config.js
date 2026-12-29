@@ -82,6 +82,11 @@ function cxkFontScalePlugin() {
 	}
 }
 
+// H5 的插槽更新依赖编译器配套的 shared，避免从管理端依赖中解析到其他版本。
+const hxShared = process.env.UNI_PLATFORM === 'h5' && process.env.UNI_HBUILDERX_PLUGINS &&
+	path.join(process.env.UNI_HBUILDERX_PLUGINS, 'uniapp-cli-vite/node_modules/@vue/shared/dist/shared.esm-bundler.js')
+
 module.exports = {
+	resolve: { alias: hxShared && fs.existsSync(hxShared) ? { '@vue/shared': hxShared } : {} },
 	plugins: [uni(), cxkFontScalePlugin()]
 }
