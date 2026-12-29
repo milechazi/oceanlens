@@ -766,7 +766,15 @@ async function generateTideChecklist(input = {}) {
 	const inLowWindow = Boolean(suit.inLowTideWindow)
 	const rainy = /雨|雷/.test(weatherText)
 	const thunder = /雷/.test(weatherText) || warnings.some((item) => /雷电|雷雨/.test(formatWarning(item)))
-	const riskLevel = { danger: 'stop', caution: 'caution', good: 'caution', optimal: 'go', unknown: 'unknown' }[risk.level]
+	// #44 语义整合：optimal/safe 才能映射 go，且必须同时通过实时天气、潮汐和干潮窗口门禁。
+	// good 明确表示窗口外，保持 caution，避免把首页安全状态降成可下滩。
+	const canGo = (risk.level === 'optimal' || risk.level === 'safe') &&
+		Boolean(risk.weatherKnown && tideKnown && inLowWindow && !isNight && !severeWarning)
+	const riskLevel = risk.level === 'danger'
+		? 'stop'
+		: risk.level === 'caution' || risk.level === 'good'
+			? 'caution'
+			: canGo ? 'go' : 'unknown'
 	const riskLabel = risk.label
 	const windText = windMax !== null ? windDir + windScale + '级' : '风力暂缺'
 

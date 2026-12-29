@@ -1,5 +1,5 @@
 const db = require('../core/db')
-const { assertCurrentAccount, revokeAccountSessions } = require('../core/account-sessions')
+const { assertCurrentAccount, revokeAccountSessions, clearAccountRateLimits } = require('../core/account-sessions')
 const rate = require('../core/rate-limit')
 const { readBody, sendOk } = require('../core/http')
 const { requireUser, requireActiveUser } = require('../core/auth')
@@ -126,9 +126,12 @@ async function deleteAccount(req, res) {
 	}
 
 	if (db.isDemoUsername(row.username)) {
+		// demo 注销后按同 id 重建：沿用旧 status（停用不会复活），且不得清空账号限流桶。
 		db.resetDemoAccount(row)
 	} else {
 		db.deleteAccount(row.id, row.token_version)
+		// 真实账号 id 不再复用，才清理该账号的限流桶。
+		clearAccountRateLimits(row.id)
 	}
 	revokeAccountSessions(row.id)
 	sendOk(res, { deleted: true })

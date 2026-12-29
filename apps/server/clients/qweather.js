@@ -44,11 +44,27 @@ function todayYyyymmddChina() {
 	return `${y}${m}${d}`
 }
 
+/**
+ * 解析蒲福风级并返回可信最大值；缺失或不可解析一律返回 null，绝不回退成 0 级。
+ * 接受数值/字符串的单个等级、常见区间（3-4 / 3～4 / 3至4）、上限写法（≤3）与「无风/静风/calm」；
+ * 超出蒲福风级范围（>17）、倒序区间（4-3）、多段区间（3-4-5）与夹杂文字（abc3、3abc）均视为非法。
+ */
 function parseWindScaleMax(windScale) {
-	const text = String(windScale ?? '')
-	const matches = text.match(/\d+(?:\.\d+)?/g)
-	if (!matches || !matches.length) return null
-	return Math.max(...matches.map((n) => Number(n) || 0))
+	if (typeof windScale === 'number') {
+		return Number.isFinite(windScale) && windScale >= 0 && windScale <= 17 ? windScale : null
+	}
+	if (typeof windScale !== 'string') return null
+	let text = windScale.trim()
+	if (!text) return null
+	if (/^(?:无风|静风|calm)$/i.test(text)) return 0
+	text = text.replace(/^(?:≤|<=|＜=)\s*/, '').replace(/\s*级风?$/, '').trim()
+	const match = text.match(/^(\d+(?:\.\d+)?)\s*(?:(?:-|—|–|~|～|至|到)\s*(\d+(?:\.\d+)?))?$/)
+	if (!match) return null
+	const values = [Number(match[1])]
+	if (match[2] !== undefined) values.push(Number(match[2]))
+	if (values.some((value) => !Number.isFinite(value) || value < 0 || value > 17)) return null
+	if (values.length === 2 && values[1] < values[0]) return null
+	return Math.max(...values)
 }
 
 function weatherFacts(now) {
@@ -619,6 +635,7 @@ module.exports = {
 	getOceanTide,
 	coastalAssessment,
 	evaluateCoastalSuitability,
+	parseWindScaleMax,
 	getCoastalWeatherBundle,
 	cacheStats: () => cache.stats()
 }
