@@ -507,7 +507,7 @@ function coastalAssessment({ weatherNow, warnings, tide, todaySun, source, warni
 		risk.windowAfterSunset = true
 	}
 	const score = { danger: 20, caution: 52, unknown: null, good: 78, optimal: 92 }
-	const badge = { danger: '安全警示', caution: '谨慎观测', unknown: '资料暂缺', good: '窗口外', optimal: '干潮参考' }
+	const badge = { danger: '安全警示', caution: '谨慎观测', unknown: '资料暂缺', good: '暂勿下滩', optimal: '干潮参考' }
 	const suitability = {
 		level: risk.level,
 		score: score[risk.level],

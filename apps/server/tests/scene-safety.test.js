@@ -110,7 +110,7 @@ for (const scenario of [
 		assert.equal(suit.level, level)
 		assert.equal(suit.nextLowTide.time, hm)
 		assert.deepEqual([suit.score, suit.badge], {
-			good: [78, '窗口外'], caution: [52, '谨慎观测'], optimal: [92, '干潮参考'], unknown: [null, '资料暂缺']
+			good: [78, '暂勿下滩'], caution: [52, '谨慎观测'], optimal: [92, '干潮参考'], unknown: [null, '资料暂缺']
 		}[level])
 		for (const tool of [weather, checklist]) {
 			assert.deepEqual(tool.actions.map(a => a.routeKey || a.type), level === 'optimal'
