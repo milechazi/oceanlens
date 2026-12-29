@@ -175,6 +175,7 @@ function createServer() {
 }
 
 function main() {
+	for (const warning of config.gatewayWarnings) logError(warning)
 	db.init()
 	registerRoutes()
 	const server = createServer()

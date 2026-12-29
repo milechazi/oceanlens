@@ -1,4 +1,5 @@
 const crypto = require('node:crypto')
+const { setTimeout: delay } = require('node:timers/promises')
 const config = require('../config')
 const { CODES, HttpError } = require('../core/errors')
 const { logInfo } = require('../core/http')
@@ -73,6 +74,7 @@ async function requestText(url, options, timeoutMs, signal) {
 	try {
 		const { response: res } = await publicRequest(url, { ...options, signal: merged }, { webOnly: false })
 		const text = await res.text()
+		signal?.throwIfAborted()
 		return { ok: res.ok, status: res.status, text: text }
 	} catch {
 		throw mapFetchError(timeoutSignal, signal)
@@ -181,8 +183,13 @@ function isRetryableNetworkError(error) {
 	return /ECONNRESET|ETIMEDOUT|fetch failed|socket|连接超时|网络/i.test(message)
 }
 
-function sleep(ms) {
-	return new Promise((resolve) => setTimeout(resolve, ms))
+async function waitForRetry(attempt, signal) {
+	try {
+		await delay(RETRY_DELAYS[attempt] || 950, undefined, { signal })
+	} catch (error) {
+		if (signal?.aborted) throw abortError()
+		throw error
+	}
 }
 
 /**
@@ -197,7 +204,7 @@ async function requestWithRetry(url, options, timeoutMs, signal, maxRetries = 2)
 			const result = await requestText(url, options, timeoutMs, signal)
 			if (!result.ok && RETRY_STATUS.has(result.status) && attempt < maxRetries) {
 				logInfo('[llm] retry ' + (attempt + 1) + '/' + maxRetries + ' after HTTP ' + result.status)
-				await sleep(RETRY_DELAYS[attempt] || 950)
+				await waitForRetry(attempt, signal)
 				attempt += 1
 				continue
 			}
@@ -206,7 +213,7 @@ async function requestWithRetry(url, options, timeoutMs, signal, maxRetries = 2)
 			if (isClientAbort(error, signal)) throw abortError()
 			if (attempt < maxRetries && isRetryableNetworkError(error)) {
 				logInfo('[llm] retry ' + (attempt + 1) + '/' + maxRetries + ' after ' + String(error.message || error).slice(0, 120))
-				await sleep(RETRY_DELAYS[attempt] || 950)
+				await waitForRetry(attempt, signal)
 				attempt += 1
 				continue
 			}
@@ -944,7 +951,7 @@ async function streamChat({ sessionSeed, messages, model, signal, knowledge, cus
 
 /* ==================== 供应商模型列表 / 连通性测试 ==================== */
 
-async function listProviderModels({ baseUrl, apiKey, protocol }) {
+async function listProviderModels({ baseUrl, apiKey, protocol, signal }) {
 	const base = validateCustomBaseUrl(baseUrl)
 	const key = String(apiKey || '').trim()
 	if (!key) {
@@ -954,7 +961,7 @@ async function listProviderModels({ baseUrl, apiKey, protocol }) {
 	const result = await requestText(modelsUrl(base), {
 		method: 'GET',
 		headers: providerHeaders(proto, key)
-	}, PROVIDER_TIMEOUT)
+	}, PROVIDER_TIMEOUT, signal)
 
 	const body = parseJson(result.text)
 	if (!result.ok) {
@@ -977,13 +984,14 @@ async function listProviderModels({ baseUrl, apiKey, protocol }) {
 	return { models: models, protocol: proto }
 }
 
-async function testProvider({ baseUrl, apiKey, protocol, model, sessionSeed }) {
+async function testProvider({ baseUrl, apiKey, protocol, model, sessionSeed, signal }) {
 	const startedAt = Date.now()
 	const hasKey = !!(String(apiKey || '').trim())
 	const requestBase = String(baseUrl || '').trim()
 
 	if (!requestBase && !hasKey) {
 		const result = await defaultChat({
+			signal,
 			sessionSeed: sessionSeed || 'provider-test',
 			messages: [{ role: 'user', content: 'ping' }],
 			model: model && isModelAllowed(model) ? model : config.LLM_MODEL,
@@ -1011,7 +1019,8 @@ async function testProvider({ baseUrl, apiKey, protocol, model, sessionSeed }) {
 	const proto = protocol === 'anthropic' ? 'anthropic' : 'openai'
 	let testModel = String(model || '').trim()
 	if (!testModel) {
-		const listed = await listProviderModels({ baseUrl: requestBase, apiKey: apiKey, protocol: proto })
+		const listed = await listProviderModels({ baseUrl: requestBase, apiKey: apiKey, protocol: proto, signal })
+		signal?.throwIfAborted()
 		testModel = listed.models[0] || ''
 	}
 	if (!testModel) {
@@ -1019,6 +1028,7 @@ async function testProvider({ baseUrl, apiKey, protocol, model, sessionSeed }) {
 	}
 
 	const result = await customChat({
+		signal,
 		provider: {
 			baseUrl: validateCustomBaseUrl(requestBase),
 			apiKey: String(apiKey),

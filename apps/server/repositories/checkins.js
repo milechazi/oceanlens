@@ -91,9 +91,12 @@ function listMyCheckins({ actorKey, userId = '', page = 1, pageSize = 10 } = {})
 	const normalizedActorKey = String(actorKey || '')
 	const normalizedUserId = String(userId || '')
 	const offset = (page - 1) * pageSize
-	const ownershipSql = `actor_key = ? AND (user_id = '' OR user_id = ?)`
 	const totalRow = database
-		.prepare('SELECT COUNT(*) AS n FROM checkins WHERE ' + ownershipSql)
+		.prepare(`
+			SELECT COUNT(*) AS n
+			FROM checkins
+			WHERE actor_key = ? AND (user_id = '' OR user_id = ?)
+		`)
 		.get(normalizedActorKey, normalizedUserId)
 	const total = totalRow ? Number(totalRow.n) || 0 : 0
 
@@ -102,7 +105,7 @@ function listMyCheckins({ actorKey, userId = '', page = 1, pageSize = 10 } = {})
 			`SELECT c.*, s.name AS spot_name, s.district, s.category, s.image AS spot_image
 			FROM checkins c
 			INNER JOIN coastal_spots s ON s.id = c.spot_id
-			WHERE ${ownershipSql}
+			WHERE c.actor_key = ? AND (c.user_id = '' OR c.user_id = ?)
 			ORDER BY c.created_at DESC, c.id DESC
 			LIMIT ? OFFSET ?`
 		)

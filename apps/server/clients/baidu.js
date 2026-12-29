@@ -104,7 +104,14 @@ async function readJson(res, label) {
 	return body
 }
 
-async function getAccessToken() {
+function requestSignal(signal, timeoutMs) {
+	signal?.throwIfAborted()
+	const timeout = AbortSignal.timeout(timeoutMs)
+	return signal ? AbortSignal.any([signal, timeout]) : timeout
+}
+
+async function getAccessToken(signal) {
+	signal?.throwIfAborted()
 	assertBaiduConfigured()
 	if (cachedToken && Date.now() < cachedTokenExpiresAt) return cachedToken
 
@@ -120,13 +127,15 @@ async function getAccessToken() {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
 			body: form.toString(),
-			signal: AbortSignal.timeout(UPSTREAM_TIMEOUT)
+			signal: requestSignal(signal, UPSTREAM_TIMEOUT)
 		})
 	} catch (error) {
+		signal?.throwIfAborted()
 		upstreamError('获取百度 access_token 失败', error)
 	}
 
 	const body = await readJson(res, '令牌服务')
+	signal?.throwIfAborted()
 	if (body.error || !body.access_token) {
 		const reason = body.error_description || body.error || '未知错误'
 		throw new HttpError(CODES.UPSTREAM, '获取百度 access_token 失败：' + reason, 502)
@@ -139,7 +148,7 @@ async function getAccessToken() {
 }
 
 /** 通用图像分类调用：同一 access_token 可复用于动物 / 植物 / 通用物体。 */
-async function callClassify(path, image, token, extraParams) {
+async function callClassify(path, image, token, extraParams, signal) {
 	const url = 'https://aip.baidubce.com' + path + '?access_token=' + encodeURIComponent(token)
 	const form = new URLSearchParams(Object.assign({ image: image, baike_num: '0' }, extraParams))
 
@@ -149,13 +158,15 @@ async function callClassify(path, image, token, extraParams) {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
 			body: form.toString(),
-			signal: AbortSignal.timeout(UPSTREAM_TIMEOUT)
+			signal: requestSignal(signal, UPSTREAM_TIMEOUT)
 		})
 	} catch (error) {
+		signal?.throwIfAborted()
 		upstreamError('百度识别请求失败', error)
 	}
 
 	const body = await readJson(res, '识别服务')
+	signal?.throwIfAborted()
 	if (body.error_code) {
 		if (Number(body.error_code) === 110 || Number(body.error_code) === 111) {
 			cachedToken = ''
@@ -181,9 +192,9 @@ function normalizeItems(list, nameKey) {
 }
 
 /** 百度动物/植物/通用物体识别，返回 [{name,value}]；失败抛出 HttpError */
-async function baiduCandidates(image) {
-	const token = await getAccessToken()
-	const animalBody = await callClassify(ANIMAL_PATH, image, token, { top_num: '5' })
+async function baiduCandidates(image, signal) {
+	const token = await getAccessToken(signal)
+	const animalBody = await callClassify(ANIMAL_PATH, image, token, { top_num: '5' }, signal)
 	const rawAnimal = Array.isArray(animalBody.result) ? animalBody.result : []
 	const first = rawAnimal[0] || null
 	const firstScore = first ? Number(first.score) * 100 : 0
@@ -193,10 +204,11 @@ async function baiduCandidates(image) {
 
 	if (needExtra) {
 		const requests = [
-			callClassify(PLANT_PATH, image, token, { top_num: '5' }).then((body) => normalizeItems(body.result, 'name')),
-			callClassify(GENERAL_PATH, image, token, { top_num: '5' }).then((body) => normalizeItems(body.result, 'keyword'))
+			callClassify(PLANT_PATH, image, token, { top_num: '5' }, signal).then((body) => normalizeItems(body.result, 'name')),
+			callClassify(GENERAL_PATH, image, token, { top_num: '5' }, signal).then((body) => normalizeItems(body.result, 'keyword'))
 		]
 		const settled = await Promise.allSettled(requests)
+		signal?.throwIfAborted()
 		for (const result of settled) {
 			if (result.status === 'fulfilled' && Array.isArray(result.value)) {
 				candidates = candidates.concat(result.value)
@@ -250,7 +262,7 @@ function parseVisionContent(content) {
  * 多模态视觉精认：百炼 VL / OpenAI Vision 兼容 /chat/completions。
  * 未配置、网络异常、上游非 2xx 或 JSON 解析失败时一律静默返回 []，不拖崩识图主流程。
  */
-async function visionIdentify(image, geoHint = '') {
+async function visionIdentify(image, geoHint = '', signal) {
 	if (!isVisionConfigured()) return []
 	const base = config.VISION_BASE_URL.replace(/\/+$/, '')
 	const cleanHint = String(geoHint || '').trim().slice(0, 260)
@@ -279,7 +291,7 @@ async function visionIdentify(image, geoHint = '') {
 				Authorization: 'Bearer ' + config.VISION_API_KEY
 			},
 			body: JSON.stringify(payload),
-			signal: AbortSignal.timeout(VISION_TIMEOUT)
+			signal: requestSignal(signal, VISION_TIMEOUT)
 		})
 		const raw = await res.text()
 		if (!res.ok) {
@@ -291,6 +303,7 @@ async function visionIdentify(image, geoHint = '') {
 			body.choices[0].message && body.choices[0].message.content
 		return parseVisionContent(content)
 	} catch (error) {
+		signal?.throwIfAborted()
 		console.log('[vision] 视觉识别失败：' + String((error && error.message) || error).slice(0, 120))
 		return []
 	}
@@ -310,6 +323,8 @@ function shouldUseVision(candidates) {
  * - 合并去重（同名取高分），非泛称精确种优先，最终取前 5。
  */
 async function identifyWithMeta(image, options = {}) {
+	const signal = options?.signal
+	signal?.throwIfAborted()
 	const startedAt = Date.now()
 	if (!isConfigured()) {
 		throw new HttpError(CODES.AI_NOT_CONFIGURED, 'AI 服务未配置：缺少百度识别密钥或视觉模型密钥', 503)
@@ -337,18 +352,21 @@ async function identifyWithMeta(image, options = {}) {
 	const baiduUsed = isBaiduConfigured()
 	if (baiduUsed) {
 		try {
-			candidates = await baiduCandidates(image)
+			candidates = await baiduCandidates(image, signal)
 		} catch (error) {
+			signal?.throwIfAborted()
 			baiduError = error
 			if (!isVisionConfigured()) throw error
 			console.log('[baidu] 百度识别失败，转视觉模型：' + String((error && error.message) || error).slice(0, 120))
 		}
 	}
 
+	signal?.throwIfAborted()
 	let visionCandidates = []
 	const visionUsed = isVisionConfigured() && shouldUseVision(candidates)
 	if (visionUsed) {
-		visionCandidates = await visionIdentify(image, geoHint)
+		visionCandidates = await visionIdentify(image, geoHint, signal)
+		signal?.throwIfAborted()
 	}
 
 	if (!candidates.length && !visionCandidates.length) {
@@ -379,6 +397,7 @@ async function identifyWithMeta(image, options = {}) {
 		.slice(0, 5)
 		.map((item) => ({ name: item.name, score: item.value.toFixed(1) }))
 
+	signal?.throwIfAborted()
 	imageCacheSet(cacheKey, results)
 
 	let provider = 'baidu'

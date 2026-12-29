@@ -38,7 +38,7 @@ v3.0 起再叠一层版本化 SQL 迁移引擎、多管理员认证与独立管�
 | 移动端 H5 | 仓库根 | `5180` / `8080` | `manifest.json` 的 `devServer.proxy` 已统一转发到 `127.0.0.1:3000` |
 | 移动端 App | 仓库根 | — | 无同源概念，直连 `config/env.js` 的 `SERVER_ORIGIN` |
 
-> **提示**：仓库根目录已提供双击即用的 `一键安装与启动.bat`（底层调用 `scripts/setup-and-start.ps1`），组员拿到代码后直接双击即可自动检测 Node 版本、生成 `.env`、执行迁移与 CSV 导入并启动服务。
+> **提示**：仓库根目录已提供双击即用的 `scripts/start.bat`（底层调用 `scripts/setup-and-start.ps1`）。普通启动会检测 Node 版本、生成 `.env`、执行迁移与 CSV 导入并启动服务。需要只读检查时使用 `-CheckOnly`，它只检查文件和目录，不创建配置、不写数据库、不安装依赖、不构建产物。
 
 ---
 
@@ -88,8 +88,8 @@ $env:PORT=3100; node server/index.js
 
 | 变量 | 默认 | 说明 |
 | --- | --- | --- |
-| `ADMIN_USER` | `admin` | 留空即用默认值；首次启动作为默认管理员种子 |
-| `ADMIN_PASS` | 见下 | 留空即用代码内置兜底值（仅本机演示）；**生产必须显式改成 8–64 位含字母+数字的强密码** |
+| `ADMIN_USER` | `admin` | 留空即用默认用户名；首次建号必须显式配置 `ADMIN_PASS` |
+| `ADMIN_PASS` | 必填 | 首次建号必须配置。缺少时拒绝初始化，不使用代码内置口令。生产环境应使用 8–64 位含字母和数字的强密码 |
 
 **AI 与识别（密钥只填在 `server/.env`）**
 
@@ -109,6 +109,14 @@ $env:PORT=3100; node server/index.js
 
 > 模板里所有密钥位都是**空值或占位符**，仓库中不存在任何真实 Key。
 
+### 升级前核对主备模型网关
+
+普通问答和流式问答的主网关、备用网关均执行公网地址检查。原先连接本机代理、局域网或私有网络的部署，升级后对应请求会被拦截。即使主网关可用，备用网关配置错误也会导致故障切换失败。
+
+1. 分别核对 `LLM_BASE_URL` 和 `LLM_FALLBACK_BASE_URL` 的生效值，进程环境变量优先于 `apps/server/.env`。未启用备用网关可留空。只使用可信的公网 HTTP(S) 网关，生产使用 HTTPS。密钥放入对应的 API Key 变量，不要写入 URL。
+2. 排除 `localhost`、`.local`、`.internal`、`.home.arpa` 及回环、私网、链路本地和保留 IP。在部署环境核对每个域名的全部 IPv4 和 IPv6 解析结果，只要有一个受限地址，请求就会被拒绝。直接配置最终接口基址，跨源重定向会被拦截。若依赖内网网关，升级前先与运维确认合规的公网服务入口，勿直接暴露内网服务或放宽用户自定义地址校验。
+3. 启动时查看 `[config] LLM_BASE_URL` 或 `[config] LLM_FALLBACK_BASE_URL` 警告。配置加载仅离线检查地址格式、内嵌凭据、受限域名和 IP，不阻止服务启动。没有警告也不能证明网关可用，DNS 解析与重定向在请求时检查。
+
 ---
 
 ## 四、第二步：启动后端
@@ -125,7 +133,7 @@ node server/index.js
 1. 创建 `server/data/`；
 2. 生成 `server/data/secret.key`（token 签名密钥）；
 3. 建库并执行 `server/migrations/` 下全部 SQL（v3.0 走带 SHA-256 校验的迁移引擎，记录在 `schema_migrations` 表）；
-4. 写入演示普通用户 `demo / cxk123456`（昵称「观海探索者」）与默认管理员 `admin`；
+4. 写入演示普通用户 `demo / cxk123456`（昵称「观海探索者」）；若管理员表为空，必须使用 `.env` 中显式配置的 `ADMIN_USER` / `ADMIN_PASS` 创建管理员，缺少 `ADMIN_PASS` 时拒绝初始化；
 5. 若 `server/seed/` 下有 `species.json` / `groups.json`，自动导入物种与群系（日志 `[db] loaded 150 species from seed`）；
 6. `articles` 表为空时，从 `articles-data.js` 幂等种子化科普专栏。
 
@@ -172,7 +180,7 @@ npm run dev          # Vite dev server，默认 http://127.0.0.1:5173
 - `vite.config.js` 已把 `/api`、`/uploads`、`/media` 代理到 `http://127.0.0.1:3000`，所以**后端必须先起来**；
 - 若后端换了端口，改 `admin-web/vite.config.js` 里的 `server.proxy`；
 - 生产构建 `npm run build`，产物在 `admin-web/dist/`，`base` 默认 `/admin/`；
-- 登录用 `.env` 里的 `ADMIN_USER` / `ADMIN_PASS`——**没改过配置就是用代码内置的演示默认值**（见 `server/config.js` 的兜底常量）。该默认值只为本机课堂演示存在，**任何对外环境上线前都必须改掉**；
+- 登录用 `.env` 里的 `ADMIN_USER` / `ADMIN_PASS`。首次建号缺少 `ADMIN_PASS` 时启动失败，不存在代码内置演示默认值；
 - 管理端的 Token 存在 `sessionStorage`，关掉标签页即失效，这是故意的：后台不留长期凭证。
 
 > 管理端页面调的是 `/api/admin/*`，与移动端用户的 `/api/user/*` 是两套完全独立的鉴权，普通用户 Token 访问管理端接口会拿到 **403**。
@@ -368,7 +376,7 @@ node "$env:UNI_HBUILDERX_PLUGINS\uniapp-cli-vite\node_modules\vite\bin\vite.js" 
 - 密钥：`server/data/secret.key`
 - 上传目录：`server/uploads/YYYYMM/`（v3.0，`UPLOAD_DIR` 可改）。⚠️ 它是**运行时生成的数据**，不要提交：当前 `.gitignore` 只忽略了 `server/.env` 与 `server/data/`，**还没忽略 `server/uploads/`**，提交前请确认 `git status` 里没有它
 - 演示普通账号：`demo / cxk123456`（昵称「观海探索者」、不存学号）；注销后自动重建
-- 默认管理员：`admin` / `.env` 的 `ADMIN_PASS`（未改配置时用代码内置兜底值）；存 `scrypt` 哈希，改密后旧 token 立即失效
+- 默认管理员：用户名由 `ADMIN_USER` 配置，首次建号必须填写 `.env` 的 `ADMIN_PASS`，缺失时拒绝初始化；密码存 `scrypt` 哈希，改密后旧 token 立即失效
 - 知识库种子：`server/seed/species.json`、`groups.json`、`media/`
 - 重置数据：停服务，删除 `server/data/app.db*`，重启自动重建并重新导入种子
 - 只更新知识库：替换 `server/seed` 下的 JSON 后重启，`updated_at` 有变化会自动重导入
@@ -406,7 +414,7 @@ node "$env:UNI_HBUILDERX_PLUGINS\uniapp-cli-vite\node_modules\vite\bin\vite.js" 
 所有算法边界（Haversine 坐标顺序、魔数上传四道关、CSV BOM 与公式注入、Prompt 预算裁剪）与安全 8 项、防 SSRF 攻防均已统一收口在 `apps/server/tests/` 下，使用 Node 原生 `node:test` 运行：
 
 ```powershell
-# 仓库根目录运行全部 39 条单测
+# 仓库根目录运行 package.json 登记的后端单测
 npm test
 ```
 

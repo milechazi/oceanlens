@@ -1,6 +1,7 @@
 const fs = require('node:fs')
 const path = require('node:path')
 const crypto = require('node:crypto')
+const { publicUrl, PublicUrlError } = require('./core/public-request')
 
 const ROOT = __dirname
 
@@ -115,7 +116,7 @@ module.exports = {
 	AI_GUEST_DAILY_LIMIT: Number(process.env.AI_GUEST_DAILY_LIMIT) || 300,
 	// 独立管理后台账号（仅服务端校验，密钥不进入前端/仓库）
 	ADMIN_USER: String(process.env.ADMIN_USER || 'admin').trim(),
-	ADMIN_PASS: String(process.env.ADMIN_PASS || 'OceanAdmin@2026').trim(),
+	ADMIN_PASS: String(process.env.ADMIN_PASS || '').trim(),
 	// v3.0 GPS 打卡默认半径（米）、上传目录与大小上限、运行环境
 	CHECKIN_RADIUS_M: Number(process.env.CHECKIN_RADIUS_M) > 0
 		? Math.round(Number(process.env.CHECKIN_RADIUS_M))
@@ -146,5 +147,18 @@ module.exports = {
 		? Math.round(Number(process.env.AGENT_TOOL_TIMEOUT_MS))
 		: 8000,
 	APP_ENV: String(process.env.APP_ENV || process.env.NODE_ENV || 'development').trim() || 'development',
-	VERSION: '3.0.0'
+	VERSION: '3.0.0',
+	gatewayWarnings: []
+}
+
+// 只做离线检查。统一日志模块依赖本配置，由启动入口输出固定提示，避免回显地址或凭据。
+for (const name of ['LLM_BASE_URL', 'LLM_FALLBACK_BASE_URL']) {
+	const address = module.exports[name]
+	if (!address && name === 'LLM_FALLBACK_BASE_URL') continue
+	try {
+		publicUrl(address, false)
+	} catch (error) {
+		if (!(error instanceof PublicUrlError)) throw error
+		module.exports.gatewayWarnings.push(`[config] ${name} 地址无效或受限，请配置不含内嵌凭据的公网 HTTP(S) 网关`)
+	}
 }

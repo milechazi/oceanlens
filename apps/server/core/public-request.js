@@ -110,6 +110,7 @@ function pinnedDispatcher({ url, domain }, options, lookup) {
 async function publicRequest(raw, options, { webOnly = true, lookup, allowCrossOrigin = false } = {}) {
 	let target = publicUrl(raw, webOnly)
 	for (let hop = 0; ; hop++) {
+		options.signal?.throwIfAborted()
 		const response = await fetch(target.url.href, {
 			...options,
 			redirect: 'manual',

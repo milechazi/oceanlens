@@ -180,6 +180,19 @@ function guardProvider(req) {
 	return { user: user, sessionSeed: user.id }
 }
 
+// 只绑定登录账号。即使上游忽略取消，注销后也不能把迟到结果交给调用方。
+async function withAccountTask(user, run) {
+	if (!user) return run()
+	const controller = new AbortController()
+	const release = trackAccountSession(user.id, () => controller.abort())
+	try {
+		return await run(controller.signal)
+	} finally {
+		release()
+		if (controller.signal.aborted) assertCurrentAccount(user)
+	}
+}
+
 async function models(req, res) {
 	sendOk(res, llm.catalog())
 }
@@ -401,7 +414,8 @@ async function providerModels(req, res) {
 		throw new HttpError(CODES.PARAM, 'protocol 只支持 openai 或 anthropic', 400)
 	}
 
-	const result = await llm.listProviderModels({ baseUrl, apiKey, protocol })
+	const result = await withAccountTask(actor.user, signal =>
+		llm.listProviderModels({ baseUrl, apiKey, protocol, signal }))
 	assertCurrentAccount(actor.user)
 	sendOk(res, { models: result.models })
 }
@@ -426,13 +440,10 @@ async function providerTest(req, res) {
 	const startedAt = Date.now()
 	const isCustom = Boolean(baseUrl)
 	try {
-		const result = await llm.testProvider({
-			baseUrl,
-			apiKey,
-			protocol,
-			model,
+		const result = await withAccountTask(actor.user, signal => llm.testProvider({
+			baseUrl, apiKey, protocol, model, signal,
 			sessionSeed: actor.sessionSeed
-		})
+		}))
 		assertCurrentAccount(actor.user)
 		telemetry.logLlmCall({
 			kind: 'provider_test',
@@ -496,15 +507,18 @@ async function identify(req, res) {
 		throw new HttpError(415, '文件内容与图片格式不符', 415)
 	}
 
+	return withAccountTask(actor.user, signal => runIdentify(res, actor, body, image, signal))
+}
+
+async function runIdentify(res, actor, body, image, signal) {
 	const startedAt = Date.now()
 	const identifyScene = await ecoScene.prepareIdentifyScene(body.geoContext || body.geo_context)
 	assertCurrentAccount(actor.user)
 	let out
 	try {
-		out = await baidu.identifyWithMeta(
-			image,
-			identifyScene ? { geoHint: identifyScene.geoHint, cacheScope: identifyScene.cacheScope } : {}
-		)
+		out = await baidu.identifyWithMeta(image, {
+			signal, geoHint: identifyScene?.geoHint, cacheScope: identifyScene?.cacheScope
+		})
 	} catch (error) {
 		assertCurrentAccount(actor.user)
 		telemetry.logAiCall({
@@ -559,6 +573,7 @@ const TTS_TEXT_MAX = 300
  * 游客与登录用户都能用，按用户 / IP 每分钟 30 次；超出 300 字自动截断。
  */
 async function ttsAudio(req, res, ctx) {
+	const user = optionalActiveUser(req)
 	let raw = ''
 	if (req.method === 'POST') {
 		const body = await readBody(req)
@@ -574,7 +589,7 @@ async function ttsAudio(req, res, ctx) {
 	}
 	const clipped = chars.slice(0, TTS_TEXT_MAX).join('')
 
-	const user = optionalActiveUser(req)
+	assertCurrentAccount(user)
 	const ip = clientIp(req)
 	const key = user ? 'tts:' + user.id : 'tts-ip:' + ip
 	if (rate.tooMany(key, TTS_LIMIT, RATE_WINDOW)) {
@@ -585,7 +600,7 @@ async function ttsAudio(req, res, ctx) {
 	const startedAt = Date.now()
 	let synthesized
 	try {
-		synthesized = await tts.synthesizeWithMeta(clipped)
+		synthesized = await withAccountTask(user, signal => tts.synthesizeWithMeta(clipped, signal))
 	} catch (error) {
 		assertCurrentAccount(user)
 		telemetry.logAiCall({
