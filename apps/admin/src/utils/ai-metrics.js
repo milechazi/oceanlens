@@ -104,6 +104,7 @@ export function buildAgentMetrics(logs, nowMs = Date.now(), windowDays = 7) {
       calls: 0,
       errorCalls: 0,
       degradedCalls: 0,
+      cacheHitCalls: 0,
       tokens: 0,
       ttftSum: 0,
       ttftCount: 0
@@ -117,6 +118,7 @@ export function buildAgentMetrics(logs, nowMs = Date.now(), windowDays = 7) {
   let totalCalls = 0
   let errorCalls = 0
   let degradedCalls = 0
+  let cacheHitCalls = 0
   let abortedCalls = 0
   let ttftSum = 0
   let ttftCount = 0
@@ -134,10 +136,12 @@ export function buildAgentMetrics(logs, nowMs = Date.now(), windowDays = 7) {
     totalCalls += 1
     const status = String(row.status || '')
     const isError = status === 'error'
-    const isDegraded = !isError && (status === 'fallback_ok' || status === 'cache_hit' || row.fallbackUsed === true)
-    const isAborted = !isError && !isDegraded && status === 'aborted'
+    const isAborted = !isError && status === 'aborted'
+    const isCacheHit = !isError && !isAborted && (status === 'cache_hit' || row.cacheHit === true)
+    const isDegraded = !isError && !isAborted && !isCacheHit && (status === 'fallback_ok' || row.fallbackUsed === true)
     if (isError) errorCalls += 1
     else if (isDegraded) degradedCalls += 1
+    else if (isCacheHit) cacheHitCalls += 1
     else if (isAborted) abortedCalls += 1
 
     const tokens = rowTokens(row)
@@ -196,6 +200,7 @@ export function buildAgentMetrics(logs, nowMs = Date.now(), windowDays = 7) {
         calls: 0,
         errorCalls: 0,
         degradedCalls: 0,
+        cacheHitCalls: 0,
         tokens: 0,
         ttftSum: 0,
         ttftCount: 0
@@ -205,6 +210,7 @@ export function buildAgentMetrics(logs, nowMs = Date.now(), windowDays = 7) {
     kindItem.calls += 1
     if (isError) kindItem.errorCalls += 1
     else if (isDegraded) kindItem.degradedCalls += 1
+    else if (isCacheHit) kindItem.cacheHitCalls += 1
     kindItem.tokens += tokens
     if (ttft > 0) {
       kindItem.ttftSum += ttft
@@ -220,6 +226,7 @@ export function buildAgentMetrics(logs, nowMs = Date.now(), windowDays = 7) {
       bucket.calls += 1
       if (isError) bucket.errorCalls += 1
       else if (isDegraded) bucket.degradedCalls += 1
+      else if (isCacheHit) bucket.cacheHitCalls += 1
       bucket.tokens += tokens
       if (ttft > 0) {
         bucket.ttftSum += ttft
@@ -237,6 +244,7 @@ export function buildAgentMetrics(logs, nowMs = Date.now(), windowDays = 7) {
       calls: item.calls,
       errorCalls: item.errorCalls,
       degradedCalls: item.degradedCalls,
+      cacheHitCalls: item.cacheHitCalls,
       tokens: item.tokens,
       avgTtftMs: avg(item.ttftSum, item.ttftCount)
     }))
@@ -271,6 +279,7 @@ export function buildAgentMetrics(logs, nowMs = Date.now(), windowDays = 7) {
     calls: bucket.calls,
     errorCalls: bucket.errorCalls,
     degradedCalls: bucket.degradedCalls,
+    cacheHitCalls: bucket.cacheHitCalls,
     problemCalls: bucket.errorCalls + bucket.degradedCalls,
     problemRatio: ratio(bucket.errorCalls + bucket.degradedCalls, bucket.calls),
     tokens: bucket.tokens,
@@ -285,6 +294,7 @@ export function buildAgentMetrics(logs, nowMs = Date.now(), windowDays = 7) {
       totalCalls,
       errorCalls,
       degradedCalls,
+      cacheHitCalls,
       abortedCalls,
       problemCalls,
       problemRatio: ratio(problemCalls, totalCalls),

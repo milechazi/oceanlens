@@ -154,7 +154,7 @@ defineExpose({ ensureLoaded, refresh })
           {{ monitorSummary.totalCalls > 0 ? `${monitorSummary.problemRatio}%` : '--' }}
         </div>
         <div class="kpi-sub">
-          异常 {{ monitorSummary.errorCalls }} · 降级 {{ monitorSummary.degradedCalls }} · 中断 {{ monitorSummary.abortedCalls }}
+          异常 {{ monitorSummary.errorCalls }} · 降级 {{ monitorSummary.degradedCalls }} · 中断 {{ monitorSummary.abortedCalls }} · 缓存命中 {{ monitorSummary.cacheHitCalls }}
         </div>
       </div>
     </div>
@@ -181,7 +181,7 @@ defineExpose({ ensureLoaded, refresh })
               v-if="day.calls > 0"
               class="trend-bar"
               :style="{ height: `${monitorBarHeight(day.calls)}%` }"
-              :title="`${day.dateKey}：调用 ${day.calls} 次，异常/降级 ${day.problemCalls} 次，Token ${day.tokens}`"
+              :title="`${day.dateKey}：调用 ${day.calls} 次，异常/降级 ${day.problemCalls} 次，缓存命中 ${day.cacheHitCalls} 次，Token ${day.tokens}`"
             >
               <span
                 v-if="day.problemCalls > 0"
@@ -193,7 +193,7 @@ defineExpose({ ensureLoaded, refresh })
           </div>
           <div class="trend-label">{{ day.label }}</div>
           <div class="trend-sub">
-            {{ day.problemCalls > 0 ? `异常/降级 ${day.problemCalls}` : '无异常' }}
+            {{ day.problemCalls > 0 ? `异常/降级 ${day.problemCalls}` : '无异常/降级' }}
           </div>
         </div>
       </div>
@@ -348,7 +348,7 @@ defineExpose({ ensureLoaded, refresh })
         </div>
         <ul class="monitor-rules">
           <li>窗口为含今天的近 7 个自然日（本地时区），单次最多采样最近 {{ MONITOR_WINDOW_SIZE }} 条调用记录。</li>
-          <li>异常 = status 为 error；降级 = fallback_ok / cache_hit 或 fallbackUsed 为真；两者互斥计数。</li>
+          <li>异常 = status 为 error；降级 = fallback_ok 或 fallbackUsed 为真；缓存命中（cache_hit / cacheHit）是正常结果，单独统计，不计入异常/降级。</li>
           <li>平均 TTFT 仅统计 firstTokenMs &gt; 0 的有效样本；Token 优先取 totalTokens，缺失时按 promptTokens + completionTokens 估算。</li>
           <li>本页只读统计，不修改任何调用日志；所有请求统一走 request.js 并受 401 登录守卫保护。</li>
         </ul>
