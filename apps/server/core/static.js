@@ -186,8 +186,9 @@ function parseRangeHeader(header, size) {
 /**
  * 托管 root 下一个已通过路径白名单校验的相对路径：resolve 后再做前缀校验兜底防穿越。
  * 统一给出 ETag/304 协商缓存、HEAD 与 Range 206（大二进制可边下边读/边播）。
+ * cacheControl 默认按媒体资源长缓存，页面类资源需要传 no-cache，否则改版后 web-view 还是旧页。
  */
-async function serveFromRoot(req, res, root, relative) {
+async function serveFromRoot(req, res, root, relative, cacheControl = MEDIA_CACHE) {
 	const target = path.resolve(root, relative)
 	if (!target.startsWith(root + path.sep)) {
 		send404(res)
@@ -206,7 +207,7 @@ async function serveFromRoot(req, res, root, relative) {
 	const common = {
 		'Content-Type': contentType,
 		'Accept-Ranges': 'bytes',
-		'Cache-Control': MEDIA_CACHE,
+		'Cache-Control': cacheControl,
 		'Access-Control-Allow-Origin': '*',
 		'X-Content-Type-Options': 'nosniff',
 		ETag: etag
@@ -216,7 +217,7 @@ async function serveFromRoot(req, res, root, relative) {
 	if (matchesEtag(req, etag)) {
 		res.writeHead(304, {
 			ETag: etag,
-			'Cache-Control': MEDIA_CACHE,
+			'Cache-Control': cacheControl,
 			'Access-Control-Allow-Origin': '*'
 		})
 		res.end()
@@ -282,8 +283,10 @@ async function serveMedia(req, res, pathname) {
 /* ==================== 物种三维模型资源 /model-assets ==================== */
 
 /**
- * 托管 ${MODEL_ASSET_DIR} 下的物种三维模型样片（glb / 预览图 / metadata）。
- * 只读、公开、不需要登录：同一份资源既要给 H5 页面取，也要给真机 App 下载。
+ * 托管 ${MODEL_ASSET_DIR} 下的物种三维模型样片（glb / 预览图 / metadata）与独立查看器页
+ * （viewer/viewer.html + viewer/vendor/*）。只读、公开、不需要登录：同一份资源既要给 H5 页面取，
+ * 也要给真机 App 的 web-view 打开、给 App 下载。
+ * 查看器页是 HTML，不走长缓存：改版后 web-view 必须能立刻拿到新页，否则用户卡在旧版本。
  */
 async function serveModelAsset(req, res, pathname) {
 	const relative = parseModelAssetRelative(pathname)
@@ -291,7 +294,8 @@ async function serveModelAsset(req, res, pathname) {
 		send404(res)
 		return
 	}
-	await serveFromRoot(req, res, config.MODEL_ASSET_DIR, relative)
+	const cacheControl = path.extname(relative).toLowerCase() === '.html' ? 'no-cache' : MEDIA_CACHE
+	await serveFromRoot(req, res, config.MODEL_ASSET_DIR, relative, cacheControl)
 }
 
 /* ==================== H5 构建产物 ==================== */

@@ -12,29 +12,29 @@ const http = require('node:http')
  *
  * 只挂 apps/server/core/static.js 一个模块，不初始化数据库与业务路由：
  * 这样跑得快，也能证明「三维模型资源不需要登录、不需要 PUBLIC_DIR」。
- * 断言里的 sha256/字节数直接抄自 assets/model-assets/species/3/v1/metadata.json 的登记值，
- * 任何一次误压缩或误用占位文件都会在这里被抓住。
+ * 断言里的 sha256/字节数直接抄自 assets/model-assets/species/3/v2/metadata.json 的登记值，
+ * 任何一次误压缩或误用无效文件都会在这里被抓住。
  */
 
 const MODEL_ROOT = resolve(__dirname, '..', '..', '..', 'assets', 'model-assets')
-const V1 = '/model-assets/species/3/v1/'
+const V2 = '/model-assets/species/3/v2/'
 const ASSETS = [
 	{
-		path: V1 + 'model.glb',
+		path: V2 + 'model.glb',
 		fileName: 'model.glb',
 		contentType: 'model/gltf-binary',
-		size: 225048,
-		sha256: '46aee9b1b1532343f9fb41c1ca511719692de757c15eb3ef82f714fc6f86a3c5'
+		size: 342228,
+		sha256: 'ee6e83f238aecacff24e6ed6d12616b1475562f029aeaec03b70715aeaaab29c'
 	},
 	{
-		path: V1 + 'preview.png',
+		path: V2 + 'preview.png',
 		fileName: 'preview.png',
 		contentType: 'image/png',
-		size: 763451,
-		sha256: '7b7ee08ef23ee8da5a0c6476e30da1fe240315f25dec215ac0c5bfc1c47490f9'
+		size: 766522,
+		sha256: '97f450bbcc1c1073668c759e3f837abd913a145d3ede68e47157b9f999f82a90'
 	},
 	{
-		path: V1 + 'metadata.json',
+		path: V2 + 'metadata.json',
 		fileName: 'metadata.json',
 		contentType: 'application/json; charset=utf-8'
 	}
@@ -112,7 +112,7 @@ after(async () => {
 test('M1 模型资源目录默认指向仓库顶层 assets/model-assets', () => {
 	assert.equal(config.MODEL_ASSET_DIR, MODEL_ROOT)
 	for (const asset of ASSETS) {
-		assert.equal(readFileSync(join(MODEL_ROOT, 'species', '3', 'v1', asset.fileName)).length > 0, true)
+		assert.equal(readFileSync(join(MODEL_ROOT, 'species', '3', 'v2', asset.fileName)).length > 0, true)
 	}
 })
 
@@ -131,7 +131,7 @@ test('M2 GET 三个真实资源返回 200 与正确 Content-Type，字节与登�
 })
 
 test('M3 metadata.json 登记的文件大小与哈希与仓库内资源互相吻合', async () => {
-	const res = await rawRequest('GET', V1 + 'metadata.json')
+	const res = await rawRequest('GET', V2 + 'metadata.json')
 	assert.equal(res.status, 200)
 	const meta = JSON.parse(res.body.toString('utf8'))
 	assert.equal(meta.speciesId, 3)
@@ -139,14 +139,14 @@ test('M3 metadata.json 登记的文件大小与哈希与仓库内资源互相吻
 	assert.equal(String(meta.sha256).toLowerCase(), ASSETS[0].sha256)
 	assert.equal(String(meta.previewSha256).toLowerCase(), ASSETS[1].sha256)
 	for (const asset of ASSETS) {
-		const file = readFileSync(join(MODEL_ROOT, 'species', '3', 'v1', asset.fileName))
+		const file = readFileSync(join(MODEL_ROOT, 'species', '3', 'v2', asset.fileName))
 		if (asset.sha256) assert.equal(sha256Of(file), asset.sha256, asset.fileName + ' 入库字节被改动')
 		if (asset.size !== undefined) assert.equal(file.length, asset.size, asset.fileName + ' 入库字节数被改动')
 	}
 })
 
 test('M4 HEAD 返回同样的头但不带响应体，可作可达性探测', async () => {
-	const res = await rawRequest('HEAD', V1 + 'model.glb')
+	const res = await rawRequest('HEAD', V2 + 'model.glb')
 	assert.equal(res.status, 200)
 	assert.equal(res.headers['content-type'], 'model/gltf-binary')
 	assert.equal(res.headers['content-length'], String(ASSETS[0].size))
@@ -154,13 +154,13 @@ test('M4 HEAD 返回同样的头但不带响应体，可作可达性探测', asy
 })
 
 test('M5 ETag/If-None-Match 命中返回 304，Range 返回 206', async () => {
-	const first = await rawRequest('GET', V1 + 'model.glb')
+	const first = await rawRequest('GET', V2 + 'model.glb')
 	const etag = first.headers.etag
-	const cached = await rawRequest('GET', V1 + 'model.glb', { 'If-None-Match': etag })
+	const cached = await rawRequest('GET', V2 + 'model.glb', { 'If-None-Match': etag })
 	assert.equal(cached.status, 304)
 	assert.equal(cached.body.length, 0)
 
-	const partial = await rawRequest('GET', V1 + 'model.glb', { Range: 'bytes=0-9' })
+	const partial = await rawRequest('GET', V2 + 'model.glb', { Range: 'bytes=0-9' })
 	assert.equal(partial.status, 206)
 	assert.equal(partial.headers['content-length'], '10')
 	assert.equal(partial.headers['content-range'], 'bytes 0-9/' + ASSETS[0].size)
@@ -171,14 +171,14 @@ test('M6 路径穿越、越层、缺文件一律 404', async () => {
 	const cases = [
 		'/model-assets/',
 		'/model-assets/../package.json',
-		'/model-assets/species/3/v1/../../../../../package.json',
-		'/model-assets/species/3/v1/./model.glb',
+		'/model-assets/species/3/v2/../../../../../package.json',
+		'/model-assets/species/3/v2/./model.glb',
 		'/model-assets/%2e%2e/%2e%2e/config.js',
-		'/model-assets/species/3/v1/..%2f..%2f..%2fpackage.json',
-		'/model-assets/species/3/v1/missing.glb',
+		'/model-assets/species/3/v2/..%2f..%2f..%2fpackage.json',
+		'/model-assets/species/3/v2/missing.glb',
 		'/model-assets/a/b/c/d/e.glb',
-		'/model-assets/species/3/v1/',
-		'/model-assets/species/3/v1/model.glb%00.txt'
+		'/model-assets/species/3/v2/',
+		'/model-assets/species/3/v2/model.glb%00.txt'
 	]
 	for (const path of cases) {
 		const res = await rawRequest('GET', path)
@@ -189,7 +189,7 @@ test('M6 路径穿越、越层、缺文件一律 404', async () => {
 
 test('M7 只读：非 GET/HEAD 返回 405 且带 Allow 头', async () => {
 	for (const method of ['POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS']) {
-		const res = await rawRequest(method, V1 + 'model.glb')
+		const res = await rawRequest(method, V2 + 'model.glb')
 		assert.equal(res.status, 405, method + ' 应当 405，实际 ' + res.status)
 		assert.equal(res.headers.allow, 'GET, HEAD')
 		assert.equal(res.headers['x-content-type-options'], 'nosniff')
@@ -218,4 +218,70 @@ test('M8 /media/ 既有行为不变：正常取文件、不支持的方法与非
 	// /media/ 只认 GET/HEAD，POST 不被静态层接管（这里落到本套件的 404 兜底，但不能是 200/405）
 	const post = await rawRequest('POST', '/media/1-1.png')
 	assert.equal(post.status, 404)
+})
+
+test('M9 独立查看器页 200 + text/html，且不写死域名、不引 CDN', async () => {
+	const res = await rawRequest('GET', '/model-assets/viewer/viewer.html')
+	assert.equal(res.status, 200)
+	assert.equal(res.headers['content-type'], 'text/html; charset=utf-8')
+	// 查看器页是 HTML：不能长缓存，否则改版后 web-view 还停在旧页
+	assert.equal(res.headers['cache-control'], 'no-cache')
+
+	const html = res.body.toString('utf8')
+	// importmap 把 bare 的 three 指到本目录 vendor，浏览器原生 ESM 才能解析 GLTFLoader 的 import 'three'
+	assert.match(html, /<script type="importmap">/)
+	assert.match(html, /"three":\s*"\.\/vendor\/three\.module\.js"/)
+	// 页面不得联网取本服务之外的任何资源：不出现任何绝对 http(s) 地址
+	assert.equal(/https?:\/\//i.test(html), false, '查看器页出现了绝对地址，会请求到本服务之外')
+	assert.equal(/\/\/cdn|unpkg|jsdelivr/i.test(html), false, '查看器页引用了 CDN')
+	// 三件套资源走查询参数，缺省地址指向已入库的物种 3 v1
+	assert.match(html, /query\.get\('model'\)\s*\|\|\s*'\/model-assets\/species\/3\/v1\/model\.glb'/)
+	assert.match(html, /query\.get\('preview'\)\s*\|\|\s*'\/model-assets\/species\/3\/v1\/preview\.png'/)
+})
+
+test('M10 viewer 用到的 three / GLTFLoader / OrbitControls / BufferGeometryUtils 全部 200 且是 js MIME', async () => {
+	// vendor 目录是扁平的（3 段），所以这些文件都在层数上限 4 以内
+	const files = [
+		'three.module.js',
+		'three.core.js',
+		'GLTFLoader.js',
+		'OrbitControls.js',
+		'BufferGeometryUtils.js',
+		'SkeletonUtils.js'
+	]
+	for (const file of files) {
+		const res = await rawRequest('GET', '/model-assets/viewer/vendor/' + file)
+		assert.equal(res.status, 200, file + ' 应当 200，实际 ' + res.status)
+		assert.equal(res.headers['content-type'], 'text/javascript; charset=utf-8', file + ' MIME 不对')
+		assert.ok(res.body.length > 1024, file + ' 内容为空')
+	}
+
+	// MIT 许可证随 vendor 一起入库
+	const license = await rawRequest('GET', '/model-assets/viewer/vendor/LICENSE')
+	assert.equal(license.status, 200)
+	assert.match(license.body.toString('utf8'), /The MIT License/)
+
+	// GLTFLoader 的每条相对导入都必须能在同一个目录里取到，否则浏览器原生 ESM 直接白屏
+	const loader = (await rawRequest('GET', '/model-assets/viewer/vendor/GLTFLoader.js')).body.toString('utf8')
+	const relativeImports = [...loader.matchAll(/from '(\.[^']+)'/g)].map((match) => match[1])
+	assert.equal(relativeImports.length > 0, true, 'GLTFLoader 应当有相对导入')
+	for (const spec of relativeImports) {
+		assert.equal(spec.indexOf('..') < 0, true, 'GLTFLoader 还在引上级目录：' + spec)
+		const res = await rawRequest('GET', '/model-assets/viewer/vendor/' + spec.replace(/^\.\//, ''))
+		assert.equal(res.status, 200, 'GLTFLoader 导入的 ' + spec + ' 取不到')
+	}
+	// three.module.js 依赖 three.core.js（0.188 起拆成两份构建）
+	const threeModule = (await rawRequest('GET', '/model-assets/viewer/vendor/three.module.js')).body.toString('utf8')
+	assert.match(threeModule, /from '\.\/three\.core\.js'/)
+})
+
+test('M11 层数上限仍是 4：既有 v1 三件套照旧 200，5 段路径仍被挡住', async () => {
+	// viewer 加进来后不能把 species/3/v1/* 这类 4 段路径挤掉
+	for (const file of ['model.glb', 'preview.png', 'metadata.json']) {
+		const res = await rawRequest('GET', '/model-assets/species/3/v1/' + file)
+		assert.equal(res.status, 200, 'v1 ' + file + ' 应当 200，实际 ' + res.status)
+	}
+	// 为了不突破 4 段限制，vendor 才做成扁平目录：子目录形式必须仍然 404
+	const deep = await rawRequest('GET', '/model-assets/viewer/vendor/utils/BufferGeometryUtils.js')
+	assert.equal(deep.status, 404)
 })
