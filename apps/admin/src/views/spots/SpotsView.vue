@@ -64,6 +64,8 @@ const dialogVisible = shallowRef(false)
 const submitting = shallowRef(false)
 const editingId = shallowRef(null)
 const formRef = useTemplateRef('spotFormRef')
+// 与物种/专栏弹窗一致：close 开始就换 key，立即作废旧上传。
+const spotUploadEpoch = shallowRef(0)
 
 const form = reactive({
   name: '',
@@ -137,6 +139,10 @@ function resetSpotForm() {
   form.isRecommend = false
   form.sortOrder = 0
   formRef.value?.clearValidate()
+}
+
+function handleSpotClose() {
+  spotUploadEpoch.value += 1
 }
 
 function openCreate() {
@@ -470,6 +476,7 @@ onMounted(() => {
       :title="editingId ? '编辑海岸生态观察点' : '新增海岸生态观察点'"
       width="740px"
       :close-on-click-modal="false"
+      @close="handleSpotClose"
       @closed="resetSpotForm"
     >
       <el-form ref="spotFormRef" :model="form" :rules="rules" label-width="104px">
@@ -527,7 +534,10 @@ onMounted(() => {
           </el-col>
           <el-col :span="24">
             <el-form-item label="封面图片" prop="image">
-              <ImageUploader v-model="form.image" />
+              <ImageUploader
+                :key="`spot-${dialogVisible}-${spotUploadEpoch}-${editingId ?? 'new'}`"
+                v-model="form.image"
+              />
             </el-form-item>
           </el-col>
           <el-col :span="24">
