@@ -27,7 +27,11 @@ export const API_CONTRACTS = {
 		PASSWORD: '/user/password',
 		/**
 		 * DELETE，普通用户 Bearer + { password: string }，允许停用账号本人验密。
-		 * 200 data.deleted=true，旧会话失效，demo 同事务重建。仅保留匿名统计和邀请码额度。
+		 * 200 data.deleted=true，旧会话失效，demo 同事务重建。保留匿名统计与邀请码核销计数。
+		 * 清理分组、标签、个人权限和控制记录。合并来源保持只读，解除目标关联。
+		 * 关联作业清空双方账号，已完成的保留 completed，其余归为 cancelled。
+		 * 审计保留管理员、动作、时间和操作编号，脱敏摘要 accountDeleted=true 表示“已注销账号”。
+		 * 403 封禁期间禁止本人注销，已合并来源的旧凭证失效。
 		 * 400 参数/密码错误，401 凭证失效或重复注销，409 data.relatedCount 关联冲突，
 		 * 429 验密限流。清理失败整体回滚。
 		 */
@@ -97,6 +101,7 @@ export const API = {
 	adminLogout: '/admin/logout',
 	adminPassword: '/admin/me/password',
 	// 累计量含注销汇总。近 24 小时、待办、明细和导出仅计现存记录。
+	// privacyConflictCount 为打卡和观察点收藏的身份冲突记录数。物种排行仅合入累计至少 5 次的归档类别。
 	adminOverview: '/admin/overview',
 	adminTelemetry: '/admin/telemetry',
 	adminAiLogs: '/admin/ai-logs',

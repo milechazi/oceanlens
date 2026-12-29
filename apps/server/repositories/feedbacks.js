@@ -36,9 +36,13 @@ function getAdminOverview() {
 	`).get()
 	const archivedAi = db.prepare('SELECT COALESCE(SUM(calls), 0) AS n FROM privacy_ai_totals').get()
 	const topSpecies = db.prepare(`
-		SELECT species_name AS name, COUNT(*) AS count
-		FROM recognitions
-		GROUP BY species_name
+		WITH species_counts AS (
+			SELECT species_name AS name, COUNT(*) AS n FROM recognitions GROUP BY species_name
+			UNION ALL
+			SELECT s.name, p.events FROM privacy_counts p JOIN species s ON s.id = p.category
+			WHERE p.metric = 'recognition' AND p.category > 0 AND p.events >= 5
+		)
+		SELECT name, SUM(n) AS count FROM species_counts GROUP BY name
 		ORDER BY count DESC, name ASC
 		LIMIT 10
 	`).all().map((row) => ({ name: String(row.name), count: Number(row.count) }))
@@ -47,6 +51,12 @@ function getAdminOverview() {
 	const aiCalls24hRow = db.prepare('SELECT COUNT(*) AS n FROM ai_call_logs WHERE created_at >= ?').get(since24h)
 
 	return {
+		privacyConflictCount: countValue(`
+			SELECT (SELECT count(*) FROM checkins
+			        WHERE user_id <> '' AND actor_key NOT IN ('', 'u:' || user_id))
+			     + (SELECT count(*) FROM spot_favorites
+			        WHERE user_id <> '' AND actor_key NOT IN ('', 'u:' || user_id)) AS n
+		`),
 		userCount: countValue('SELECT COUNT(*) AS n FROM users'),
 		disabledUserCount: countValue('SELECT COUNT(*) AS n FROM users WHERE status = 0'),
 		recognitionCount: countValue('SELECT COUNT(*) AS n FROM recognitions') + Number(archived.recognitions || 0),

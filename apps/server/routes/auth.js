@@ -91,7 +91,7 @@ async function login(req, res) {
 	}
 
 	const row = db.findByUsername(username)
-	if (!row || !verifyPassword(password, row.password_salt, row.password_hash)) {
+	if (!row || row.account_state === 'merged' || !verifyPassword(password, row.password_salt, row.password_hash)) {
 		rate.record(key)
 		throw new HttpError(CODES.BAD_CREDENTIALS, '账号或密码错误')
 	}

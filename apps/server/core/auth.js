@@ -36,7 +36,7 @@ function requireUser(req, { trackDevice = true } = {}) {
 	}
 
 	const user = db.findById(payload.uid)
-	if (!user || Number(user.token_version) !== payload.version) {
+	if (!user || user.account_state === 'merged' || Number(user.token_version) !== payload.version) {
 		throw new HttpError(CODES.UNAUTHORIZED, '登录已过期，请重新登录', 401)
 	}
 

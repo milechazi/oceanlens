@@ -24,7 +24,7 @@ function resolveUser(rawToken) {
 	try {
 		const payload = tokenLib.verifyToken(text)
 		const row = db.findById(payload.uid)
-		if (!row || Number(row.token_version) !== payload.version) return null
+		if (!row || row.account_state === 'merged' || Number(row.token_version) !== payload.version) return null
 		return row
 	} catch (error) {
 		// 连接本身允许游客建立；chat 时会再强制要求非空 user
