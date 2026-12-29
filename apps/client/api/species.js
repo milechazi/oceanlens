@@ -68,6 +68,23 @@ export function resolveModelAssetUrl(url) {
 }
 
 /**
+ * 独立三维查看器页地址：/model-assets/viewer/viewer.html?model=...&preview=...&meta=...
+ *
+ * 三件套地址由调用方传进来（normalizeModel3d 已经按本端口径归一过），查看器页本身再沿用同一套来源规则：
+ * App 用 SERVER_ORIGIN 绝对地址，H5 同源时留相对路径。这样任何一端都不必写死 IP 或域名。
+ */
+export function buildModelViewerUrl(model3d, speciesName) {
+	if (!model3d || !model3d.modelUrl) return ''
+	const base = resolveModelAssetUrl('/model-assets/viewer/viewer.html')
+	const parts = ['model=' + encodeURIComponent(model3d.modelUrl)]
+	if (model3d.previewUrl) parts.push('preview=' + encodeURIComponent(model3d.previewUrl))
+	if (model3d.metadataUrl) parts.push('meta=' + encodeURIComponent(model3d.metadataUrl))
+	const name = speciesName || model3d.speciesName || ''
+	if (name) parts.push('name=' + encodeURIComponent(name))
+	return base + '?' + parts.join('&')
+}
+
+/**
  * 类群通用视频黑名单。
  *
  * 素材库里的 /media/videos/<group>.mp4 是"按类群拍的通用短片"（cetacean.mp4 就是海豚在游），

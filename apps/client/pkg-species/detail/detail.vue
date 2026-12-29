@@ -93,7 +93,7 @@
 				</scroll-view>
 			</view>
 
-			<!-- 三维物种模型：真实样片由服务端 /model-assets/ 托管，可在线校验与下载 -->
+			<!-- 三维物种模型：真实样片由服务端 /model-assets/ 托管，校验后进独立 web-view 查看器，也可下载 -->
 			<view class="model3d-panel">
 				<view class="section-title model3d-title">
 					<text class="section-bar"></text>
@@ -123,7 +123,7 @@
 					<view
 						class="model3d-action primary"
 						:class="{ busy: model3dState === 'loading' }"
-						@click="prepareModel3d"
+						@click="openModel3dViewer"
 					>
 						<text>{{ model3dActionLabel }}</text>
 					</view>
@@ -496,7 +496,7 @@
 </template>
 
 <script>
-	import { fetchSpeciesDetail } from '@/api/species.js'
+	import { fetchSpeciesDetail, buildModelViewerUrl } from '@/api/species.js'
 	import { APP_INFO } from '@/config/app.js'
 	import { SERVER_ORIGIN } from '@/config/env.js'
 	import { ROUTES } from '@/config/routes.js'
@@ -841,7 +841,7 @@
 			hasModel3d() {
 				return Boolean(this.detail && this.detail.model3d)
 			},
-			/** 真实预览图地址；加载失败后退回占位图，不显示破图 */
+			/** 真实预览图地址；加载失败后切换备用预览图，不显示破图 */
 			model3dPreview() {
 				if (this.model3dPreviewFailed) return ''
 				return this.detail && this.detail.model3d && this.detail.model3d.previewUrl
@@ -857,20 +857,20 @@
 				const parts = [version, status].filter(Boolean)
 				return parts.length ? parts.join(' · ') : '已登记'
 			},
-			/** 主状态文案：只描述真实发生的事，不用"待接入"这类占位说法 */
+			/** 主状态文案：只描述真实发生的事，不用资源状态模糊说法 */
 			model3dStatusText() {
 				if (!this.hasModel3d) return '该物种暂未提供三维模型'
 				switch (this.model3dState) {
 					case 'loading':
 						return '正在校验模型资源…'
 					case 'ready':
-						return '模型资源已就绪，可下载查看'
+						return '模型资源已就绪，可打开三维查看器'
 					case 'error':
 						return '模型资源校验失败'
 					case 'preview-error':
-						return '预览图加载失败，已回退占位图'
+						return '预览图加载失败，已切换备用预览图'
 					default:
-						return '三维模型样片 · 点击加载校验资源'
+						return '三维模型样片 · 点击打开三维查看器'
 				}
 			},
 			/** 副文案：展示真实登记信息（体积 / 哈希前缀 / 来源说明），不写死假数据 */
@@ -891,8 +891,7 @@
 			/** 主按钮文案跟随状态走，校验中不允许重复点击 */
 			model3dActionLabel() {
 				if (this.model3dState === 'loading') return '校验中…'
-				if (this.model3dState === 'ready') return '重新校验资源'
-				return '加载校验资源'
+				return '打开三维查看器'
 			},
 			/** 底部署名：优先用 metadata 里的真实许可说明 */
 			model3dCredit() {
@@ -1141,6 +1140,31 @@
 				}
 			},
 			/**
+			 * 打开独立三维查看器（web-view）。
+			 * 先走既有的资源校验（metadata 登记 + HEAD 可达），过了才跳转：校验没过就留在详情页，
+			 * 错误已由 prepareModel3d 的 toast 与状态文案说清楚，不让用户跳到一个空白页。
+			 * 查看器地址由 buildModelViewerUrl 按 SERVER_ORIGIN / 同源口径拼，页面里不写死域名。
+			 */
+			async openModel3dViewer() {
+				const model3d = this.detail && this.detail.model3d
+				if (!model3d) {
+					toast('该物种暂无三维模型')
+					return
+				}
+				if (this.model3dState !== 'ready') await this.prepareModel3d()
+				if (this.model3dState !== 'ready') return
+
+				const viewerUrl = buildModelViewerUrl(model3d, this.detail.name)
+				if (!viewerUrl) {
+					toast('模型资源地址缺失，暂无法打开查看器')
+					return
+				}
+				// 查看器地址带三件套参数，必须编码后再进 query，否则 ? 和 & 会被外层 query 吃掉
+				const query = 'url=' + encodeURIComponent(viewerUrl)
+					+ '&name=' + encodeURIComponent(this.detail.name || '')
+				go(ROUTES.MODEL3D_VIEWER + '?' + query)
+			},
+			/**
 			 * 真动作：先取 metadata.json 拿到登记信息，再对 modelUrl 发一次 HEAD 确认可达。
 			 * 只有两步都过了才置为就绪；任何一步失败都如实报错，不谎称成功。
 			 */
@@ -1283,7 +1307,7 @@
 				toast('当前端暂不支持直接下载模型')
 				// #endif
 			},
-			/** 预览图挂了就退回占位图，面板继续可用 */
+			/** 预览图挂了就切换备用预览图，面板继续可用 */
 			onModel3dPreviewError() {
 				this.model3dPreviewFailed = true
 				// 已校验就绪的模型不因为预览图挂掉而退回未就绪，免得抹掉校验结果
@@ -1301,7 +1325,7 @@
 				this.mediaMode = mode
 			},
 			onCardCoverError() {
-				// 名片封面失败时退回占位图，不影响分享
+				// 名片封面失败时切换备用预览图，不影响分享
 				if (this.detail) this.detail = Object.assign({}, this.detail, { bigImage: '/static/species/placeholder-1.png' })
 			},
 			/** 视频开播：自动停掉正在朗读的语音，避免两路声音打架 */

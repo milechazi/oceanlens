@@ -11,6 +11,7 @@ export const ROUTES = {
 	DETAIL: '/pkg-species/detail/detail',
 	ARTICLE: '/pkg-species/article/article',
 	BIOME: '/pkg-species/biome/biome',
+	MODEL3D_VIEWER: '/pkg-species/viewer/viewer',
 	IDENTIFY: '/pkg-identify/identify/identify',
 	CHAT: '/pkg-chat/chat/chat',
 	LOGIN: '/pkg-user/login/login',
