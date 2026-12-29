@@ -198,12 +198,28 @@ test('PR45：干潮窗口外 good 保持安全降级，optimal 通过完整门�
 	const outside = await generateTideChecklist({ place: '平潭坛南湾' })
 	assert.equal(outside.conditions.suitability.level, 'good')
 	assert.equal(outside.riskLevel, 'caution', '窗口外 good 必须归入受限，不能回落成 go')
+	// 窗口外 good：不得放行导航与 GPS 打卡，只保留只读的场景切换入口
+	assert.equal(outside.actions.some((a) => a.type === 'open_nav'), false, '窗口外 good 不得放行 open_nav 导航')
+	assert.equal(outside.actions.some((a) => a.type === 'app_navigate' && a.routeKey === 'spot_detail'), false, '窗口外 good 不得放行 GPS 打卡')
+	assert.equal(outside.actions.some((a) => a.type === 'sync_scene_location'), true, '只读的场景切换入口仍保留')
+
+	// 有对应观察点时：窗口外 good 也不能给出 spot_detail 的 GPS 打卡入口
+	const outsideSpot = await generateTideChecklist({ place: '平潭坛南湾', lat: 25.47, lng: 119.79, spotId: 7 })
+	assert.equal(outsideSpot.riskLevel, 'caution')
+	assert.equal(outsideSpot.actions.some((a) => a.type === 'open_nav'), false, '窗口外 good 不得放行 open_nav 导航')
+	assert.equal(outsideSpot.actions.some((a) => a.type === 'app_navigate' && a.routeKey === 'spot_detail'), false, '窗口外 good 不得放行 GPS 打卡')
+	assert.equal(outsideSpot.actions.some((a) => a.type === 'sync_scene_location'), true, '只读的场景切换入口仍保留')
 
 	// 12:00 落在干潮窗口内：实况、潮汐、日照齐全 → optimal 才允许 go
 	t.mock.method(Date, 'now', () => clock)
 	const inside = await generateTideChecklist({ place: '平潭坛南湾' })
 	assert.equal(inside.conditions.suitability.level, 'optimal')
 	assert.equal(inside.riskLevel, 'go')
+	assert.equal(inside.actions.some((a) => a.type === 'open_nav'), true, '窗口内 optimal 保留导航入口')
+	// 对照：同一地点、同一观察点，窗口内 optimal 才保留 GPS 打卡入口
+	const insideSpot = await generateTideChecklist({ place: '平潭坛南湾', lat: 25.47, lng: 119.79, spotId: 7 })
+	assert.equal(insideSpot.riskLevel, 'go')
+	assert.equal(insideSpot.actions.some((a) => a.type === 'app_navigate' && a.routeKey === 'spot_detail'), true, '窗口内 optimal 保留 GPS 打卡入口')
 })
 
 test('PR45：首页 good 级 badge 显示安全降级提示并带警示样式', () => {

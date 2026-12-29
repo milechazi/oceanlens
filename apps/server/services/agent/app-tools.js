@@ -192,6 +192,26 @@ function dedupeActions(actions, maxCount = 5) {
 }
 
 /**
+ * 干潮窗口外 good 的语义是“暂勿下滩”：风险等级仍记为 caution 供提示展示，
+ * 但不得放行导航与 GPS 打卡动作，只保留只读的场景切换与潮汐图表入口。
+ */
+function isOutsideTideWindow(suit, risk) {
+	return Boolean((suit && suit.level === 'good') || (risk && risk.level === 'good'))
+}
+
+function stripNavigableCoastalActions(actions, outsideWindow) {
+	const list = Array.isArray(actions) ? actions : []
+	if (!outsideWindow) return list
+	return list.filter((item) => {
+		if (!item || typeof item !== 'object') return false
+		if (item.type === 'open_nav') return false
+		// spot_detail 对应 GPS 打卡；scene 潮汐图表属只读信息，不拦
+		if (item.type === 'app_navigate' && item.routeKey === 'spot_detail') return false
+		return true
+	})
+}
+
+/**
  * 内部工具 1：综合检索 300 物种库 + 12 篇科普专栏 + 12 处观察点与 28 篇讲解词
  */
 async function searchSpeciesAndGuides({ query = '', group = '', localOnly = false, limit = 4 } = {}) {
@@ -438,7 +458,7 @@ async function getCoastalWeatherAndTide({ place = '', lat, lng, datum = 'WGS84',
 		cached: Boolean(ctx.cached),
 		summary: shortSummary,
 		promptText: lines.join('\n'),
-		actions: dedupeActions(actions, 3),
+		actions: stripNavigableCoastalActions(dedupeActions(actions, 3), isOutsideTideWindow(suit, risk)),
 		// 供内部组合工具（赶海清单等）复用同一份实采海况，避免重复请求上游与口径漂移。
 		snapshot: {
 			resolvedName: resolvedName || locName,
@@ -883,7 +903,7 @@ async function generateTideChecklist(input = {}) {
 		riskLevel,
 		summary,
 		promptText,
-		actions: base.actions || [],
+		actions: stripNavigableCoastalActions(base.actions, isOutsideTideWindow(suit, risk)),
 		checklist: { gear, safety, redlines },
 		conditions: {
 			location: displayName,
