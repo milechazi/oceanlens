@@ -132,6 +132,16 @@ async function listChatLogs(req, res, ctx) {
 	const params = ctx.url.searchParams
 	const { page, pageSize } = parsePagination(params, { defaultPageSize: 20, maxPageSize: 100 })
 	const isBad = parseOptionalBinaryFlag(params.get('isBad'), 'isBad')
+	const hasError = parseOptionalBinaryFlag(params.get('hasError'), 'hasError')
+
+	const startMs = parseDateBoundaryMs(params.get('startDate'), 'startDate', false)
+	const endMs = parseDateBoundaryMs(params.get('endDate'), 'endDate', true)
+	if (startMs !== null && endMs !== null && startMs > endMs) {
+		throw createError(400, 'startDate 不能晚于 endDate', {
+			code: 400,
+			errors: [{ field: 'startDate', message: '开始日期不能晚于结束日期' }]
+		})
+	}
 
 	const rawSpotId = params.get('spotId')
 	const spotId = rawSpotId !== null && rawSpotId.trim() !== ''
@@ -146,6 +156,9 @@ async function listChatLogs(req, res, ctx) {
 	const result = chatLogsRepo.listChatLogs({
 		keyword: params.get('keyword') || '',
 		isBad,
+		hasError,
+		startMs,
+		endMs,
 		spotId,
 		speciesId,
 		page,
@@ -241,6 +254,8 @@ async function exportAiLogs(req, res, ctx) {
 		'CompletionTokens',
 		'TotalTokens',
 		'RAG命中数',
+		'工具调用次数',
+		'调用工具',
 		'是否降级',
 		'命中缓存',
 		'摘要',
@@ -263,6 +278,8 @@ async function exportAiLogs(req, res, ctx) {
 		item.completionTokens,
 		item.totalTokens,
 		item.ragHits,
+		item.toolCallCount,
+		item.toolNames,
 		item.fallbackUsed ? '是' : '否',
 		item.cacheHit ? '是' : '否',
 		item.summary,

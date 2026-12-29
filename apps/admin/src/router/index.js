@@ -49,7 +49,7 @@ const routes = [
         path: 'ai-quality',
         name: 'ai-quality',
         component: () => import('../views/ai-quality/AiQualityView.vue'),
-        meta: { title: 'AI 问答质检', requiresAuth: true }
+        meta: { title: 'AI 质检与智能体监控', requiresAuth: true }
       },
       {
         path: 'feedback',

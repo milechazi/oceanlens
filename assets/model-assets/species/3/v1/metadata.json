@@ -1,0 +1,21 @@
+{
+  "speciesId": 3,
+  "speciesName": "中华白海豚",
+  "latinName": "Sousa chinensis",
+  "modelVersion": "v1",
+  "status": "draft",
+  "modelFile": "model.glb",
+  "previewFile": "preview.png",
+  "sourceProject": "chinese-white-dolphin-v1.blend",
+  "fileSize": 225048,
+  "sha256": "46AEE9B1B1532343F9FB41C1CA511719692DE757C15EB3EF82F714FC6F86A3C5",
+  "previewSha256": "7B7EE08EF23EE8DA5A0C6476E30DA1FE240315F25DEC215AC0C5BFC1C47490F9",
+  "sourceNote": "Blender 5.1.2 课程级写实展示样片，依据 OceanLens 物种资料制作。",
+  "licenseNote": "原创课程演示模型，源工程由项目组内部保管。",
+  "createdAt": "2026-12-29",
+  "limits": {
+    "maxFileSizeBytes": 8388608,
+    "targetTriangles": 100000,
+    "maxTextureSize": 2048
+  }
+}

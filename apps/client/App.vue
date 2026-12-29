@@ -2,6 +2,7 @@
 	import { useUserStore } from '@/stores/user.js'
 	import { useSettingsStore } from '@/stores/settings.js'
 	import { logWarn, logError } from '@/utils/logger.js'
+	import { releaseFeedbackAudio } from '@/utils/sound.js'
 
 	export default {
 		onLaunch: function() {
@@ -22,7 +23,10 @@
 		onShow: function() {
 			useSettingsStore().applyToDom()
 		},
-		onHide: function() {},
+		onHide: function() {
+			// 退后台释放 Web Audio / App-Plus 音频池，避免长期占用音频资源
+			releaseFeedbackAudio()
+		},
 		onError: function(err) {
 			logError('[App] 未捕获错误', err)
 		}
@@ -419,5 +423,130 @@
 	.submit-btn:active,
 	.action-card:active {
 		transform: scale(0.98);
+	}
+
+	/* ================= v4.2 · WP26 海洋「水波托举」动效 · 全局动效契约 ================= */
+	@keyframes ocean-rise {
+		from {
+			opacity: 0;
+			transform: translate3d(0, 24rpx, 0);
+		}
+
+		to {
+			opacity: 1;
+			transform: translate3d(0, 0, 0);
+		}
+	}
+
+	@keyframes ocean-pop {
+		0% {
+			transform: scale(1);
+		}
+
+		34% {
+			transform: scale(1.28);
+		}
+
+		66% {
+			transform: scale(0.9);
+		}
+
+		100% {
+			transform: scale(1);
+		}
+	}
+
+	@keyframes ocean-shake {
+		0%,
+		100% {
+			transform: translate3d(0, 0, 0);
+		}
+
+		20% {
+			transform: translate3d(-10rpx, 0, 0);
+		}
+
+		40% {
+			transform: translate3d(10rpx, 0, 0);
+		}
+
+		60% {
+			transform: translate3d(-8rpx, 0, 0);
+		}
+
+		80% {
+			transform: translate3d(8rpx, 0, 0);
+		}
+	}
+
+	@keyframes ocean-fade {
+		from {
+			opacity: 0.25;
+		}
+
+		to {
+			opacity: 1;
+		}
+	}
+
+	/* 单卡片入场：仅 transform + opacity，禁止驱动 height / margin / top */
+	.ocean-rise {
+		animation: ocean-rise 300ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+	}
+
+	.skin-fade {
+		animation: ocean-fade 260ms ease;
+	}
+
+	.fav-pop {
+		animation: ocean-pop 420ms cubic-bezier(0.22, 1, 0.36, 1);
+	}
+
+	.error-shake {
+		animation: ocean-shake 320ms ease-in-out;
+	}
+
+	/* AI 问答工具轨迹卡片出现时上浮渐入（每张卡片进入文档时只触发一次） */
+	.tools-card {
+		animation: ocean-rise 300ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+	}
+
+	/* 主题切换柔切：页底与卡片表面统一 260ms ease，保留主题变量体系 */
+	html,
+	body,
+	page,
+	uni-page-body {
+		transition: background-color 260ms ease, color 260ms ease;
+	}
+
+	.search-capsule,
+	.geo-capsule,
+	.feed-card,
+	.geo-rec-card,
+	.biome-entry,
+	.daily-card,
+	.display-settings-card,
+	.font-preview-box,
+	.note-card,
+	.hero-card,
+	.section-card,
+	.tide-card,
+	.receipt-box,
+	.action-btn,
+	.action-chip-card,
+	.tools-card,
+	.channel-chip {
+		transition: background-color 260ms ease, border-color 260ms ease, color 260ms ease, box-shadow 260ms ease;
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+
+		.ocean-rise,
+		.skin-fade,
+		.fav-pop,
+		.error-shake,
+		.tools-card {
+			animation: none !important;
+		}
 	}
 </style>

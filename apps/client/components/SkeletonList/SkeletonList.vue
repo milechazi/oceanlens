@@ -110,22 +110,44 @@
 		background-color: var(--cxk-skeleton-bg, #e2eef4);
 	}
 
-	/* 柔和脉冲：透明度呼吸，不做位移，避免长列表滚动时抖动 */
-	.pulse {
-		animation: pulse 1.35s ease-in-out infinite;
+	/* WP26：柔和微光扫过，和真卡片的 300ms 上浮衔接 */
+	.skeleton-thumb,
+	.skeleton-line,
+	.skeleton-hero,
+	.skeleton-grid-item {
+		background-image: linear-gradient(100deg, rgba(255, 255, 255, 0) 25%, rgba(255, 255, 255, 0.38) 50%, rgba(255, 255, 255, 0) 75%);
+		background-size: 220% 100%;
+		background-repeat: no-repeat;
 	}
 
-	@keyframes pulse {
+	.pulse {
+		animation: skeleton-shimmer 1.55s ease-in-out infinite, skeleton-breathe 3s ease-in-out infinite;
+	}
+
+	@keyframes skeleton-shimmer {
 		0% {
+			background-position: 120% 0;
+		}
+
+		100% {
+			background-position: -120% 0;
+		}
+	}
+
+	@keyframes skeleton-breathe {
+		0%,
+		100% {
 			opacity: 1;
 		}
 
 		50% {
-			opacity: 0.45;
+			opacity: 0.72;
 		}
+	}
 
-		100% {
-			opacity: 1;
+	@media (prefers-reduced-motion: reduce) {
+		.pulse {
+			animation: none;
 		}
 	}
 </style>

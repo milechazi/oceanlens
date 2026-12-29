@@ -416,8 +416,14 @@
 					confirmText: '取消收藏',
 					success: async (res) => {
 						if (!res.confirm) return
-						toggleFavorite(this.uid, item.id)
-						this.favoriteList = await this.buildFavoriteList(this.uid)
+						const uid = this.uid
+						toggleFavorite(uid, item.id, () => {
+							// 服务端失败回滚本地后把该项补回收藏列表；正常成功时也顺带校准一次
+							this.buildFavoriteList(uid).then((list) => {
+								if (this.uid === uid) this.favoriteList = list
+							}).catch(() => {})
+						})
+						this.favoriteList = await this.buildFavoriteList(uid)
 						toast('已取消收藏')
 					}
 				})

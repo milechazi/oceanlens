@@ -1,17 +1,74 @@
+const crypto = require('node:crypto')
 const db = require('../core/db')
 const kb = require('../services/species-kb')
-const { sendOk } = require('../core/http')
+const { sendOk, sendOkCached } = require('../core/http')
 const { CODES, HttpError } = require('../core/errors')
 
-let cachedSpeciesSig = ''
+const FEED_POOL_CACHE_MAX = 32
+const PUBLIC_CACHE_CONTROL = 'public, max-age=30, must-revalidate'
 
-/** 感知管理端物种上下架 / 排序变化，自动刷新内存索引 */
+let lastDbRef = null
+let cachedSpeciesSig = ''
+let cachedArticlesState = { sig: '', list: null }
+let cachedHomeState = { key: '', data: null, etag: '' }
+const feedPoolCache = new Map()
+
+function resetCachesIfDbChanged() {
+	const currentDb = db.getDb()
+	if (currentDb !== lastDbRef) {
+		lastDbRef = currentDb
+		cachedSpeciesSig = ''
+		cachedArticlesState = { sig: '', list: null }
+		cachedHomeState = { key: '', data: null, etag: '' }
+		feedPoolCache.clear()
+	}
+}
+
+function makeWeakEtag(prefix, key) {
+	const digest = crypto.createHash('sha256').update(String(key)).digest('hex').slice(0, 16)
+	return `W/"${prefix}-${digest}"`
+}
+
+function todayLocalKey() {
+	const now = new Date()
+	const y = now.getFullYear()
+	const m = String(now.getMonth() + 1).padStart(2, '0')
+	const d = String(now.getDate()).padStart(2, '0')
+	return `${y}-${m}-${d}`
+}
+
+/** 感知管理端物种上下架 / 排序变化，自动刷新内存索引与关联缓存 */
 function syncKbCache() {
+	resetCachesIfDbChanged()
 	const sig = db.getActiveSpeciesSignature()
 	if (sig !== cachedSpeciesSig) {
 		cachedSpeciesSig = sig
 		kb.refreshIndex()
+		cachedHomeState = { key: '', data: null, etag: '' }
+		feedPoolCache.clear()
 	}
+	return sig
+}
+
+/** 复用已发布专栏列表，避免每次首页/瀑布流重复反序列化 12 篇大体积 sections_json */
+function getCachedPublishedArticles() {
+	resetCachesIfDbChanged()
+	const sig = db.getPublishedArticlesSignature()
+	if (cachedArticlesState.sig !== sig || !cachedArticlesState.list) {
+		cachedArticlesState = {
+			sig,
+			list: db.listPublishedArticles()
+		}
+		cachedHomeState = { key: '', data: null, etag: '' }
+		feedPoolCache.clear()
+	}
+	return cachedArticlesState
+}
+
+function getContentSignature() {
+	const speciesSig = syncKbCache()
+	const { sig: articleSig } = getCachedPublishedArticles()
+	return `${speciesSig}|${articleSig}`
 }
 
 function parsePositiveIntParam(raw, fieldName, fallback, max) {
@@ -289,11 +346,21 @@ function interleaveByGroup(rows) {
 	return out
 }
 
-function buildFeedPool(tab, seed) {
-	syncKbCache()
+function buildFeedPool(tab, seed, contentSig) {
+	const sig = contentSig || getContentSignature()
+	const cacheKey = `${sig}|${tab}|${seed}`
+	const hit = feedPoolCache.get(cacheKey)
+	if (hit) {
+		// 简单 LRU 续期：命中移到队尾
+		feedPoolCache.delete(cacheKey)
+		feedPoolCache.set(cacheKey, hit)
+		return hit
+	}
+
 	const rows = kb.getIndex().rows
 	const biomesList = kb.listBiomes()
-	const publishedArticles = db.listPublishedArticles()
+	const publishedArticles = getCachedPublishedArticles().list
+	let pool = []
 
 	if (tab === 'video') {
 		const biomeVids = shuffleList(biomesList.map(biomeVideoCard), 'bvid:' + seed)
@@ -310,10 +377,8 @@ function buildFeedPool(tab, seed) {
 			if (si < spVids.length) out.push(spVids[si++])
 			if (si < spVids.length) out.push(spVids[si++])
 		}
-		return out
-	}
-
-	if (tab === 'biome') {
+		pool = out
+	} else if (tab === 'biome') {
 		// 群系奇观频道：首屏优先展示 5 大生物群系专题卡与群系纪录片，随后展示严格去重的各群系代表物种
 		const topBiomeCards = shuffleList(biomesList.map(biomeCard), 'biome-top:' + seed)
 		const topBiomeVideos = shuffleList(biomesList.map(biomeVideoCard), 'biome-vid:' + seed)
@@ -339,10 +404,8 @@ function buildFeedPool(tab, seed) {
 			head.push(topBiomeCards[i])
 			if (i < topBiomeVideos.length) head.push(topBiomeVideos[i])
 		}
-		return head.concat(shuffledSpecies)
-	}
-
-	if (tab === 'article') {
+		pool = head.concat(shuffledSpecies)
+	} else if (tab === 'article') {
 		// 科普专栏频道：首屏固定优先展示全部科普专栏长文卡，下方附严格去重的关联物种卡（绝不让重复海豚卡霸占首屏）
 		const artCards = shuffleList(publishedArticles.map(articleCard), 'art-top:' + seed)
 		const seenSpecies = new Set()
@@ -354,10 +417,8 @@ function buildFeedPool(tab, seed) {
 				relSpecies.push(speciesCard(species))
 			})
 		}
-		return artCards.concat(shuffleList(relSpecies, 'art-sp:' + seed))
-	}
-
-	if (tab === 'local') {
+		pool = artCards.concat(shuffleList(relSpecies, 'art-sp:' + seed))
+	} else if (tab === 'local') {
 		// 闽海生灵频道：每个福建本土物种只出现 1 次（有专属视频的优先间隔穿插视频卡，绝不把同物种的 vid 与 sp 同时塞进流中）
 		const localRows = shuffleList(rows.filter((item) => item.local), 'local:' + seed)
 		const withVideo = []
@@ -375,46 +436,51 @@ function buildFeedPool(tab, seed) {
 				out.push(onlySpecies[si++])
 			}
 		}
-		return out
+		pool = out
+	} else {
+		// all（综合推荐）：将已入选视频卡的物种从普通物种卡前排剔除，彻底杜绝同一物种的视频卡与图文卡在同屏撞车！
+		const repVideos = representativeVideoSpecies()
+		const videoSpeciesIds = new Set(repVideos.map((s) => s.id))
+		const videos = shuffleList(
+			biomesList.map(biomeVideoCard).concat(repVideos.map(videoCard)),
+			'video:' + seed
+		)
+		const features = shuffleList(
+			biomesList.map(biomeCard).concat(publishedArticles.map(articleCard)),
+			'feature:' + seed
+		)
+		const nonVideoSpeciesCards = shuffleList(
+			rows.filter((s) => !videoSpeciesIds.has(s.id)).map(speciesCard),
+			'species-main:' + seed
+		)
+		const tailSpeciesCards = shuffleList(
+			rows.filter((s) => videoSpeciesIds.has(s.id)).map(speciesCard),
+			'species-tail:' + seed
+		)
+		const speciesCards = nonVideoSpeciesCards.concat(tailSpeciesCards)
+
+		let videoIndex = 0
+		let featureIndex = 0
+		let speciesIndex = 0
+		const maxBlocks = Math.max(
+			videos.length,
+			features.length,
+			Math.ceil(speciesCards.length / 2)
+		)
+
+		for (let block = 0; block < maxBlocks; block++) {
+			if (videoIndex < videos.length) pool.push(videos[videoIndex++])
+			if (featureIndex < features.length) pool.push(features[featureIndex++])
+			if (speciesIndex < speciesCards.length) pool.push(speciesCards[speciesIndex++])
+			if (speciesIndex < speciesCards.length) pool.push(speciesCards[speciesIndex++])
+		}
 	}
 
-	// all（综合推荐）：将已入选视频卡的物种从普通物种卡前排剔除，彻底杜绝同一物种的视频卡与图文卡在同屏撞车！
-	const repVideos = representativeVideoSpecies()
-	const videoSpeciesIds = new Set(repVideos.map((s) => s.id))
-	const videos = shuffleList(
-		biomesList.map(biomeVideoCard).concat(repVideos.map(videoCard)),
-		'video:' + seed
-	)
-	const features = shuffleList(
-		biomesList.map(biomeCard).concat(publishedArticles.map(articleCard)),
-		'feature:' + seed
-	)
-	const nonVideoSpeciesCards = shuffleList(
-		rows.filter((s) => !videoSpeciesIds.has(s.id)).map(speciesCard),
-		'species-main:' + seed
-	)
-	const tailSpeciesCards = shuffleList(
-		rows.filter((s) => videoSpeciesIds.has(s.id)).map(speciesCard),
-		'species-tail:' + seed
-	)
-	const speciesCards = nonVideoSpeciesCards.concat(tailSpeciesCards)
-
-	const pool = []
-	let videoIndex = 0
-	let featureIndex = 0
-	let speciesIndex = 0
-	const maxBlocks = Math.max(
-		videos.length,
-		features.length,
-		Math.ceil(speciesCards.length / 2)
-	)
-
-	for (let block = 0; block < maxBlocks; block++) {
-		if (videoIndex < videos.length) pool.push(videos[videoIndex++])
-		if (featureIndex < features.length) pool.push(features[featureIndex++])
-		if (speciesIndex < speciesCards.length) pool.push(speciesCards[speciesIndex++])
-		if (speciesIndex < speciesCards.length) pool.push(speciesCards[speciesIndex++])
+	if (feedPoolCache.size >= FEED_POOL_CACHE_MAX) {
+		const oldestKey = feedPoolCache.keys().next().value
+		if (oldestKey !== undefined) feedPoolCache.delete(oldestKey)
 	}
+	feedPoolCache.set(cacheKey, pool)
 	return pool
 }
 
@@ -430,21 +496,38 @@ function paginateFeed(pool, page, pageSize) {
 }
 
 async function groups(req, res) {
-	syncKbCache()
-	sendOk(res, kb.groupSummary())
+	const sig = syncKbCache()
+	const etag = makeWeakEtag('groups', sig)
+	sendOkCached(req, res, () => kb.groupSummary(), { etag, cacheControl: PUBLIC_CACHE_CONTROL })
 }
 
 async function home(req, res) {
-	syncKbCache()
-	const data = kb.homeData()
-	data.articles = db.listPublishedArticles().slice(0, 4).map((article) => resolveArticle(article, false))
-	data.biomes = kb.listBiomes()
-	sendOk(res, data)
+	const contentSig = getContentSignature()
+	const cacheKey = `${contentSig}|${todayLocalKey()}`
+	const etag = makeWeakEtag('home', cacheKey)
+	sendOkCached(
+		req,
+		res,
+		() => {
+			if (cachedHomeState.key === cacheKey && cachedHomeState.data) {
+				return cachedHomeState.data
+			}
+			const data = kb.homeData()
+			data.articles = getCachedPublishedArticles().list
+				.slice(0, 4)
+				.map((article) => resolveArticle(article, false))
+			data.biomes = kb.listBiomes()
+			cachedHomeState = { key: cacheKey, data, etag }
+			return data
+		},
+		{ etag, cacheControl: PUBLIC_CACHE_CONTROL }
+	)
 }
 
 async function biomes(req, res) {
-	syncKbCache()
-	sendOk(res, { list: kb.listBiomes() })
+	const sig = syncKbCache()
+	const etag = makeWeakEtag('biomes', sig)
+	sendOkCached(req, res, () => ({ list: kb.listBiomes() }), { etag, cacheControl: PUBLIC_CACHE_CONTROL })
 }
 
 async function biomeDetail(req, res, ctx) {
@@ -478,7 +561,7 @@ async function biomeDetail(req, res, ctx) {
 	}))
 }
 
-/** GET /api/species/feed：Bilibili 式混合内容信息流 */
+/** GET /api/species/feed：Bilibili 式混合内容信息流（带 LRU 洗牌池与 ETag/304 协商缓存） */
 async function feed(req, res, ctx) {
 	const params = ctx.url.searchParams
 	const tab = String(params.get('tab') || 'all').trim()
@@ -489,8 +572,17 @@ async function feed(req, res, ctx) {
 	const pageSize = Math.min(30, Math.max(1, Number(params.get('pageSize')) || 12))
 	const seed = String(params.get('seed') || 'default')
 
-	const pool = buildFeedPool(tab, seed)
-	sendOk(res, paginateFeed(pool, page, pageSize))
+	const contentSig = getContentSignature()
+	const etag = makeWeakEtag('feed', `${contentSig}|${tab}|${seed}|${page}|${pageSize}`)
+	sendOkCached(
+		req,
+		res,
+		() => {
+			const pool = buildFeedPool(tab, seed, contentSig)
+			return paginateFeed(pool, page, pageSize)
+		},
+		{ etag, cacheControl: PUBLIC_CACHE_CONTROL }
+	)
 }
 
 async function articles(req, res) {

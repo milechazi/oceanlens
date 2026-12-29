@@ -191,7 +191,7 @@
 		</view>
 
 		<!-- 识别失败：说明原因并可直接重试，不白屏 -->
-		<view class="error-card" v-if="errorMessage && !isRecognizing">
+		<view class="error-card error-shake" v-if="errorMessage && !isRecognizing">
 			<view class="error-text">⚠️ {{ errorMessage }}</view>
 			<view class="btn-group retry-group">
 				<view class="btn primary" v-if="imagePath" @click="startRecognize">重试识别</view>
@@ -218,6 +218,7 @@
 	import { identify } from '@/api/ai.js'
 	import { findLocalSpeciesByName, deriveSafety, deriveHabitatZone, resolveMediaUrl } from '@/api/species.js'
 	import { stop } from '@/utils/tts.js'
+	import { playFeedback } from '@/utils/sound.js'
 	import { logWarn } from '@/utils/logger.js'
 
 	export default {
@@ -251,6 +252,20 @@
 				return this.locationStore.loading ? '正在刷新实时海况…' : '点击可切换定位点与海况'
 			}
 		},
+		onLoad() {
+			// 递增页面代次：同一实例重新进入时也不与旧选图/读取/识别回调撞号
+			this._pageGen = (this._pageGen || 0) + 1
+			this._pageUnloaded = false
+			// 新一轮显式初始化本轮状态：复用实例时不能被上一轮未收尾的 isRecognizing 卡死；
+			// 旧请求的 finally 仍因代次不匹配而不会改动新一轮。
+			this._imageSeq = (this._imageSeq || 0) + 1
+			this.isRecognizing = false
+			this.errorMessage = ''
+			this.resultData = null
+			this.imagePath = ''
+			this.thumbData = ''
+			this.base64Data = ''
+		},
 		onShow() {
 			this.settingsStore.applyToDom()
 			this.locationStore.ensureContext()
@@ -259,7 +274,19 @@
 			// 切走页面立即停播，避免识别结果的朗读在后台继续响
 			stop()
 		},
+		onUnload() {
+			// 识别请求/图片读取可能仍在飞：离开页面必须收起全局 loading，
+			// 否则返回键回到上一页后遮罩会一直挡到请求超时。
+			this._pageUnloaded = true
+			this._pageGen = (this._pageGen || 0) + 1
+			try {
+				uni.hideLoading()
+			} catch (e) {}
+		},
 		methods: {
+			isPageGone(gen) {
+				return this._pageUnloaded || gen !== this._pageGen
+			},
 			goLogin() {
 				go(ROUTES.LOGIN + '?redirect=' + encodeURIComponent(ROUTES.IDENTIFY))
 			},
@@ -295,11 +322,14 @@
 
 			/** 真正拉起相机 / 相册 */
 			openPicker() {
+				if (this._pageUnloaded) return
+				const gen = this._pageGen
 				uni.chooseImage({
 					count: 1,
 					sizeType: ['compressed'],
 					sourceType: ['camera', 'album'],
 					success: (res) => {
+						if (this.isPageGone(gen)) return
 						const tempFilePath = res.tempFilePaths[0];
 						const fileObj = res.tempFiles && res.tempFiles[0];
 						this.imagePath = tempFilePath;
@@ -314,22 +344,33 @@
 
 			// 选图后按端转成 base64：H5 用 FileReader，App 用 plus.io，小程序用文件系统 API
 			prepareImage(filePath, fileObj) {
+				if (this._pageUnloaded) return
+				const gen = this._pageGen
+				const imageGen = (this._imageSeq || 0) + 1
+				this._imageSeq = imageGen
+				const isImageGone = () => this.isPageGone(gen) || imageGen !== this._imageSeq
 				uni.showLoading({ title: '处理图片中...' });
 
 				// #ifdef H5
 				if (!fileObj) {
+					if (isImageGone()) return
 					uni.hideLoading();
 					this.fail('图片读取失败');
 					return;
 				}
 				const reader = new FileReader();
 				reader.onload = async (e) => {
+					if (isImageGone()) return
 					this.base64Data = String((e && e.target && e.target.result) || '');
 					// 生成持久缩略图（H5 的 blob 地址刷新即失效，不能存历史）
-					this.thumbData = await this.makeThumb(fileObj);
+					// 先用局部变量接结果，确认仍属于当前页面/当前选图后才能写入
+					const thumb = await this.makeThumb(fileObj);
+					if (isImageGone()) return
+					this.thumbData = thumb;
 					uni.hideLoading();
 				};
 				reader.onerror = () => {
+					if (isImageGone()) return
 					uni.hideLoading();
 					this.fail('图片读取失败');
 				};
@@ -338,6 +379,7 @@
 
 				// #ifdef APP-PLUS
 				this.compressAndRead(filePath, (compressedPath, dataUrl) => {
+					if (isImageGone()) return
 					this.imagePath = compressedPath;
 					this.base64Data = dataUrl;
 					// 240px 缩略图：历史列表里的 data URL 必须足够小
@@ -346,20 +388,25 @@
 						compressedWidth: 240,
 						quality: 70,
 						success: (thumbRes) => {
+							if (isImageGone()) return
 							this.readAsFileUrl(thumbRes.tempFilePath, (thumbUrl) => {
+								if (isImageGone()) return
 								this.thumbData = thumbUrl;
 								uni.hideLoading();
 							}, () => {
+								if (isImageGone()) return
 								this.thumbData = '';
 								uni.hideLoading();
 							});
 						},
 						fail: () => {
+							if (isImageGone()) return
 							this.thumbData = '';
 							uni.hideLoading();
 						}
 					});
 				}, () => {
+					if (isImageGone()) return
 					uni.hideLoading();
 					this.fail('图片读取失败');
 				});
@@ -367,11 +414,13 @@
 
 				// #ifdef MP
 				this.compressAndRead(filePath, (compressedPath, dataUrl) => {
+					if (isImageGone()) return
 					this.imagePath = compressedPath;
 					this.base64Data = dataUrl;
 					this.thumbData = '';
 					uni.hideLoading();
 				}, () => {
+					if (isImageGone()) return
 					uni.hideLoading();
 					this.fail('图片读取失败');
 				});
@@ -381,24 +430,41 @@
 			// #ifndef H5
 			// App / 小程序：先压缩，再按端读成 data URL
 			compressAndRead(filePath, onSuccess, onFail) {
+				const gen = this._pageGen
 				uni.compressImage({
 					src: filePath,
 					quality: 80,
 					success: (res) => {
+						if (this.isPageGone(gen)) return
 						const compressedPath = res.tempFilePath;
 						// #ifdef APP-PLUS
-						this.readAsFileUrl(compressedPath, (dataUrl) => onSuccess(compressedPath, dataUrl), onFail);
+						this.readAsFileUrl(compressedPath, (dataUrl) => {
+							if (this.isPageGone(gen)) return
+							onSuccess(compressedPath, dataUrl)
+						}, () => {
+							if (this.isPageGone(gen)) return
+							onFail()
+						});
 						// #endif
 						// #ifdef MP
 						uni.getFileSystemManager().readFile({
 							filePath: compressedPath,
 							encoding: 'base64',
-							success: (r) => onSuccess(compressedPath, 'data:image/jpeg;base64,' + r.data),
-							fail: onFail
+							success: (r) => {
+								if (this.isPageGone(gen)) return
+								onSuccess(compressedPath, 'data:image/jpeg;base64,' + r.data)
+							},
+							fail: () => {
+								if (this.isPageGone(gen)) return
+								onFail()
+							}
 						});
 						// #endif
 					},
-					fail: onFail
+					fail: () => {
+						if (this.isPageGone(gen)) return
+						onFail()
+					}
 				});
 			},
 			// #endif
@@ -406,22 +472,29 @@
 			// #ifdef APP-PLUS
 			// App：plus.io 读文件并转成 data URL
 			readAsFileUrl(filePath, onSuccess, onFail) {
+				const gen = this._pageGen
 				plus.io.resolveLocalFileSystemURL(filePath, (entry) => {
+					if (this.isPageGone(gen)) return
 					entry.file((file) => {
+						if (this.isPageGone(gen)) return
 						const reader = new plus.io.FileReader();
 						reader.onloadend = (event) => {
+							if (this.isPageGone(gen)) return
 							const result = String((event && event.target && event.target.result) || '');
 							if (result) onSuccess(result);
 							else if (onFail) onFail();
 						};
 						reader.onerror = () => {
+							if (this.isPageGone(gen)) return
 							if (onFail) onFail();
 						};
 						reader.readAsDataURL(file);
 					}, () => {
+						if (this.isPageGone(gen)) return
 						if (onFail) onFail();
 					});
 				}, () => {
+					if (this.isPageGone(gen)) return
 					if (onFail) onFail();
 				});
 			},
@@ -455,6 +528,7 @@
 
 			fail(message) {
 				this.errorMessage = message || '识别失败，请重试';
+				playFeedback('error', { haptic: true });
 				uni.showToast({ title: this.errorMessage, icon: 'none' });
 			},
 
@@ -470,6 +544,7 @@
 					uni.showToast({ title: '图片还没处理好，请稍候', icon: 'none' });
 					return;
 				}
+				const gen = this._pageGen
 				this.isRecognizing = true;
 				this.errorMessage = '';
 				this.resultData = null;
@@ -478,6 +553,7 @@
 				try {
 					const geoPayload = this.locationStore.aiGeoPayload
 					const data = await identify(this.base64Data, geoPayload);
+					if (this.isPageGone(gen)) return
 					const list = (data && data.results) || [];
 
 					if (list.length > 0) {
@@ -489,15 +565,20 @@
 							others,
 							sceneContext: (data && data.sceneContext) || null
 						};
+						// 识图成功：柔和声纳回响 + 轻震，随后写入识别历史
+						playFeedback('sonar', { haptic: true });
 						// 识别成功后才写历史，避免"选过图"被当成"识别过"
 						await this.saveHistory(this.resultData);
+						if (this.isPageGone(gen)) return
 						uni.hideLoading();
 						uni.showToast({ title: '识别完成', icon: 'success' });
 					} else {
 						uni.hideLoading();
 						this.errorMessage = '没有识别出海洋生物，换一张清晰的照片试试';
+						playFeedback('error', { haptic: true });
 					}
 				} catch (error) {
+					if (this.isPageGone(gen)) return
 					uni.hideLoading();
 					if (error && (error.code === 1004 || error.statusCode === 401)) {
 						this.userStore.clearSession();
@@ -506,7 +587,7 @@
 					}
 					this.fail((error && error.message) || '识别失败，请重试');
 				} finally {
-					this.isRecognizing = false;
+					if (gen === this._pageGen) this.isRecognizing = false;
 				}
 			},
 

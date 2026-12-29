@@ -119,6 +119,22 @@ function getArticleById(id) {
 	return toArticleModel(row)
 }
 
+/**
+ * 轻量发布专栏指纹：感知管理端文章增删改/上下架/排序变化，驱动首页与瀑布流缓存精准失效。
+ */
+function getPublishedArticlesSignature() {
+	const row = getDb().prepare(`
+		SELECT COUNT(*) AS n,
+		       COALESCE(SUM(id), 0) AS sum_id,
+		       COALESCE(SUM(sort_order), 0) AS sum_sort,
+		       COALESCE(MAX(updated_at), 0) AS max_updated
+		FROM articles
+		WHERE status = 1
+	`).get()
+	if (!row) return '0:0:0:0'
+	return `${Number(row.n)}:${Number(row.sum_id)}:${Number(row.sum_sort)}:${Number(row.max_updated) || 0}`
+}
+
 module.exports = {
 	toArticleModel,
 	countArticles,
@@ -126,5 +142,6 @@ module.exports = {
 	listPublishedArticles,
 	getPublishedArticleById,
 	getPublishedArticlesByIds,
-	getArticleById
+	getArticleById,
+	getPublishedArticlesSignature
 }

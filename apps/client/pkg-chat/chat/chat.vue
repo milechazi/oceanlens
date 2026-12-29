@@ -160,6 +160,7 @@
 							class="ai-disclaimer">AI 生成内容，仅供参考</text>
 
 						<view class="message-meta">
+							<text v-if="item.interrupted && item.content" class="stopped-tag">回复中断</text>
 							<text v-if="item.stopped && item.content" class="stopped-tag">已停止</text>
 							<text class="message-time">{{ item.createTime }}</text>
 							<TtsButton v-if="item.type === 'ai' && item.content && !item.error && !item.welcome" compact
@@ -457,6 +458,7 @@
 	import { KEYS, read, write } from '@/utils/storage.js'
 	import { encodeSecret, decodeSecret } from '@/utils/secure-store.js'
 	import { stop as stopTts } from '@/utils/tts.js'
+	import { playFeedback } from '@/utils/sound.js'
 	import { useUserStore } from '@/stores/user.js'
 	import { useSettingsStore } from '@/stores/settings.js'
 	import { useLocationStore } from '@/stores/location.js'
@@ -464,6 +466,7 @@
 		STYLES,
 		PRESET_PROVIDERS,
 		DEFAULT_SYSTEM_PROMPT,
+		HOSTED_WHITELIST,
 		QUICK_POOL,
 		normalizeConfig,
 		parseMarkdown,
@@ -537,6 +540,10 @@
 				quickPool: QUICK_POOL,
 				suggestionOffset: 0
 			}
+		},
+		created() {
+			// 回复代次：停止后仍在等待握手的旧异步流程，凭代次不匹配直接退出
+			this._replyGeneration = 0
 		},
 		computed: {
 			isLoggedIn() {
@@ -1012,7 +1019,7 @@
 				const list = []
 				for (let i = this.messageList.length - 1; i >= 0 && list.length < HISTORY_LIMIT; i--) {
 					const item = this.messageList[i]
-					if (item.error || !item.content) continue
+					if (item.error || item.interrupted || !item.content) continue
 					list.unshift({
 						role: item.type === 'user' ? 'user' : 'assistant',
 						content: item.content
@@ -1205,9 +1212,14 @@
 			sendQuestion(text) {
 				const value = String(text || '').trim()
 				if (!value) return
+				if (this.isGenerating) {
+					uni.showToast({ title: '正在生成回复，请先停止当前回答', icon: 'none' })
+					return false
+				}
 				this.inputText = ''
 				this.pushMessage('user', value)
 				this.startReply(value)
+				return true
 			},
 			goSpecies(refItem) {
 				if (!refItem || !refItem.id) return
@@ -1270,17 +1282,24 @@
 				this.startReply(text)
 			},
 			async startReply(text) {
+				if (this.isGenerating) {
+					uni.showToast({ title: '正在生成回复，请先停止当前回答', icon: 'none' })
+					return false
+				}
+				const generation = ++this._replyGeneration
 				this.typing = true
 				this.scrollToBottom('msg-typing')
 				if (this.config.engine === 'echo') {
-					this.startEcho(text)
-					return
+					this.startEcho(text, generation)
+					return true
 				}
-				await this.replyOnline(text)
+				await this.replyOnline(text, generation)
+				return true
 			},
-			startEcho(text) {
+			startEcho(text, generation) {
 				this.echoTimer = setTimeout(() => {
 					this.echoTimer = null
+					if (generation !== this._replyGeneration) return
 					this.typing = false
 					this.typeReply(this.echo(text), [])
 				}, this.effectiveDelay())
@@ -1296,6 +1315,10 @@
 				this.socketClient = createChatSocketClient({
 					onStateChange: (state) => {
 						this.wsStatus = state
+						// 服务端在连接关闭时会中止该连接上的生成；首帧后断线也必须由客户端统一收尾
+						if ((state === 'reconnecting' || state === 'closed') && this._currentWsReqId) {
+							this.interruptWsReply('连接已断开，回复未完成，请重试')
+						}
 					},
 					onMessage: (frame) => {
 						this.handleWsMessage(frame)
@@ -1427,6 +1450,7 @@
 						this._throttleTimer = null
 					}
 					this.flushDelta()
+					let hadTools = false
 					const item = this.messageList.find((m) => m.id === this._currentWsTargetMsgId)
 					if (item) {
 						if (frame.reply && !item.content) {
@@ -1446,6 +1470,7 @@
 						if (Array.isArray(frame.toolTrace) && frame.toolTrace.length && (!item.toolCalls || !item.toolCalls.length)) {
 							item.toolCalls = frame.toolTrace.map((t) => Object.assign({ status: t.ok ? 'done' : 'warn' }, t))
 						}
+						hadTools = Array.isArray(item.toolCalls) && item.toolCalls.length > 0
 						item.typing = false
 						this.scrollToBottom('msg-' + item.id)
 					}
@@ -1454,6 +1479,7 @@
 					this.typingId = 0
 					this.requesting = false
 					this.typing = false
+					if (hadTools) playFeedback('sonar', { haptic: true })
 					return
 				}
 
@@ -1506,10 +1532,44 @@
 						if (errCode > 0 && errCode < 1010) {
 							this.pushError({ code: errCode, message: frame.message || '请求未通过校验' }, this._currentSendText || '')
 						} else {
-							this.replyOnlineHttp(this._currentSendText || '')
+							this.replyOnlineHttp(this._currentSendText || '', this._replyGeneration)
 						}
 					}
 				}
+			},
+			/**
+			 * WebSocket 连接中断或主动销毁时收尾当前流式回复：
+			 * flush 已收到的 delta、清 throttle/fallback 定时器、复位生成状态，并保留可重试入口。
+			 */
+			interruptWsReply(message = '连接已断开，回复未完成，请重试') {
+				if (!this._currentWsReqId) return
+				if (this._wsFallbackTimer) {
+					clearTimeout(this._wsFallbackTimer)
+					this._wsFallbackTimer = null
+				}
+				if (this._throttleTimer) {
+					clearInterval(this._throttleTimer)
+					this._throttleTimer = null
+				}
+				this.flushDelta()
+				const targetId = this._currentWsTargetMsgId
+				this._currentWsReqId = null
+				this._currentWsTargetMsgId = null
+				this.typingId = 0
+				this.requesting = false
+				this.typing = false
+				const item = this.messageList.find((m) => m.id === targetId)
+				if (item) {
+					item.typing = false
+					item.statusText = ''
+					if (item.content) {
+						item.interrupted = true
+						this.scrollToBottom('msg-' + item.id)
+					} else {
+						this.removeMessage(item.id)
+					}
+				}
+				this.pushError({ message }, this._currentSendText || '')
 			},
 			flushDelta() {
 				if (!this._pendingDelta) return
@@ -1526,8 +1586,9 @@
 					this.scrollToBottom('msg-' + item.id)
 				}
 			},
-			sendViaWebSocket(text) {
+			sendViaWebSocket(text, generation = this._replyGeneration) {
 				try {
+					if (generation !== this._replyGeneration) return false
 					const reqId = 'req_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7)
 					this._currentWsReqId = reqId
 					this._pendingDelta = ''
@@ -1580,7 +1641,7 @@
 					if (this._wsFallbackTimer) clearTimeout(this._wsFallbackTimer)
 					this._wsFallbackTimer = setTimeout(() => {
 						this._wsFallbackTimer = null
-						if (this._currentWsReqId === reqId && !this._pendingDelta) {
+						if (generation === this._replyGeneration && this._currentWsReqId === reqId && !this._pendingDelta) {
 							try {
 								if (this.socketClient) this.socketClient.send({ type: 'abort', reqId: reqId })
 							} catch (e) {}
@@ -1589,7 +1650,7 @@
 							this._currentWsTargetMsgId = null
 							this.typingId = 0
 							this.requesting = false
-							this.replyOnlineHttp(text)
+							this.replyOnlineHttp(text, generation)
 						}
 					}, 6500)
 
@@ -1612,7 +1673,7 @@
 				}
 				return this.socketClient && this.socketClient.getState() === 'open'
 			},
-			async replyOnline(text) {
+			async replyOnline(text, generation) {
 				if (!this.isLoggedIn) {
 					this.typing = false
 					this.requesting = false
@@ -1620,26 +1681,30 @@
 					this.goLogin()
 					return
 				}
+				if (generation !== this._replyGeneration) return
 				this._currentSendText = text
 				const isCustom = this.config.engine === 'llm' && this.config.providerMode === 'custom'
 
 				// 1. 若为自定义供应商模式 (BYOK)，直接经 requestExternal HTTP 走对应 OpenAI / Anthropic 协议
 				if (isCustom) {
-					await this.replyOnlineHttp(text)
+					await this.replyOnlineHttp(text, generation)
 					return
 				}
 
 				// 2. 云端托管模式：若刚从详情页「问问 AI」跳入仍在握手中，短暂等待握手完成以优先走持久流式通道
 				const wsReady = await this.waitForSocketReady(1500)
+				if (generation !== this._replyGeneration) return
 				if (wsReady) {
-					const sent = this.sendViaWebSocket(text)
+					const sent = this.sendViaWebSocket(text, generation)
 					if (sent) return
 				}
 
 				// 3. 长连接未就绪或发送失败：自动无缝回退 HTTP POST /api/ai/chat
-				await this.replyOnlineHttp(text)
+				if (generation !== this._replyGeneration) return
+				await this.replyOnlineHttp(text, generation)
 			},
-			async replyOnlineHttp(text) {
+			async replyOnlineHttp(text, generation = this._replyGeneration) {
+				if (generation !== this._replyGeneration) return
 				this.requesting = true
 				this.typing = true
 				this.scrollToBottom('msg-typing')
@@ -1663,9 +1728,11 @@
 						},
 						customProvider: customProvider,
 						onTask: (task) => {
+							if (generation !== this._replyGeneration) return
 							this.currentTask = task
 						}
 					})
+					if (generation !== this._replyGeneration) return
 					this.requesting = false
 					this.typing = false
 					this.currentTask = null
@@ -1674,7 +1741,11 @@
 						actions: (data && Array.isArray(data.actions)) ? data.actions : [],
 						toolTrace: (data && Array.isArray(data.toolTrace)) ? data.toolTrace : []
 					})
+					if (data && Array.isArray(data.toolTrace) && data.toolTrace.length) {
+						playFeedback('sonar', { haptic: true })
+					}
 				} catch (error) {
+					if (generation !== this._replyGeneration) return
 					this.requesting = false
 					this.typing = false
 					this.currentTask = null
@@ -1689,11 +1760,19 @@
 						return
 					}
 					this.pushError(error, text)
+				} finally {
+					// 只有当前代次才允许复位共享状态；迟到的旧响应/异常不得覆盖新回复
+					if (generation === this._replyGeneration) {
+						this.requesting = false
+						this.typing = false
+						this.currentTask = null
+					}
 				}
 			},
 			pushError(error, text) {
 				const code = Number(error && error.code)
 				const reason = (error && error.message) || '请求失败'
+				playFeedback('error', { haptic: true })
 				this.pushMessage('ai', '⚠️ ' + reason, {
 					error: true,
 					retryText: text,
@@ -1718,6 +1797,16 @@
 				const trace = Array.isArray(meta.toolTrace)
 					? meta.toolTrace.map((t) => Object.assign({ status: t.ok ? 'done' : 'warn' }, t))
 					: []
+				// 防御性收尾任何遗留的打字机句柄，避免旧 interval 继续写消息或覆盖新回复
+				if (this.typingTimer) {
+					clearInterval(this.typingTimer)
+					this.typingTimer = null
+					const previous = this.messageList.find((m) => m.id === this.typingId)
+					if (previous) {
+						previous.typing = false
+						previous.stopped = true
+					}
+				}
 				const id = this.pushMessage('ai', '', {
 					typing: true,
 					refs: Array.isArray(refs) ? refs : [],
@@ -1736,7 +1825,7 @@
 				this.typingTimer = setInterval(() => {
 					const item = this.messageList.find((m) => m.id === id)
 					if (!item) {
-						this.finishTyping()
+						this.finishTyping(id)
 						return
 					}
 					shown = Math.min(text.length, shown + TYPE_CHUNK)
@@ -1744,10 +1833,11 @@
 					item.mdBlocks = this.parseMarkdown(item.content)
 					item.typing = shown < text.length
 					this.scrollToBottom('msg-' + id)
-					if (shown >= text.length) this.finishTyping()
+					if (shown >= text.length) this.finishTyping(id)
 				}, TYPE_INTERVAL)
 			},
-			finishTyping() {
+			finishTyping(id) {
+				if (id !== undefined && this.typingId !== id) return
 				if (this.typingTimer) {
 					clearInterval(this.typingTimer)
 					this.typingTimer = null
@@ -1757,6 +1847,8 @@
 				this.typingId = 0
 			},
 			stopGeneration() {
+				// 使仍在等待 Socket 握手或 echo 延迟的旧异步流程失效
+				this._replyGeneration = (this._replyGeneration || 0) + 1
 				if (this._wsFallbackTimer) {
 					clearTimeout(this._wsFallbackTimer)
 					this._wsFallbackTimer = null
@@ -1812,12 +1904,20 @@
 				this.typing = false
 			},
 			retry(item) {
+				if (this.isGenerating) {
+					uni.showToast({ title: '正在生成回复，请先停止当前回答', icon: 'none' })
+					return
+				}
 				const text = item.retryText || ''
 				if (!text) return
 				this.removeMessage(item.id)
 				this.startReply(text)
 			},
 			useFallback(item) {
+				if (this.isGenerating) {
+					uni.showToast({ title: '正在生成回复，请先停止当前回答', icon: 'none' })
+					return
+				}
 				this.config.engine = 'echo'
 				this.saveConfig()
 				this.removeMessage(item.id)
@@ -3024,62 +3124,72 @@
 
 	/* ================= v4.0 Agent 工具轨迹、联网引用与安全动作卡片 ================= */
 	.tools-card {
-		margin: 4rpx 0 10rpx;
-		padding: 14rpx 16rpx;
-		border-radius: 14rpx;
+		margin: 6rpx 0 14rpx;
+		padding: 16rpx 18rpx;
+		border-radius: 16rpx;
 		background-color: var(--cxk-accent-soft, rgba(14, 140, 158, 0.08));
 		border: 1rpx solid var(--cxk-chip-border, rgba(14, 116, 144, 0.22));
 	}
 
 	.tools-head {
 		display: flex;
-		align-items: center;
+		align-items: flex-start;
 		justify-content: space-between;
-		gap: 10rpx;
+		gap: 12rpx;
 	}
 
 	.tools-title-wrap {
 		display: flex;
 		align-items: center;
-		gap: 10rpx;
+		flex-wrap: wrap;
+		flex: 1;
+		gap: 8rpx;
 		min-width: 0;
 	}
 
 	.tools-title {
 		font-size: 21rpx;
 		font-weight: 700;
+		line-height: 1.45;
 		color: var(--cxk-accent, #0e7490);
 	}
 
 	.tools-badge {
-		font-size: 18rpx;
-		padding: 2rpx 10rpx;
+		max-width: 100%;
+		overflow: hidden;
+		padding: 3rpx 10rpx;
 		border-radius: 999rpx;
 		background: var(--cxk-surface-elevated, rgba(255, 255, 255, 0.85));
 		color: var(--cxk-text-sub, #3b5978);
+		font-size: 18rpx;
+		line-height: 1.35;
 		font-family: var(--cxk-font-num, inherit);
 		font-variant-numeric: tabular-nums;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 
 	.tools-toggle {
+		padding-top: 2rpx;
 		font-size: 19rpx;
+		line-height: 1.45;
 		color: var(--cxk-text-muted, #647d96);
 		flex-shrink: 0;
 	}
 
 	.tools-list {
-		margin-top: 10rpx;
+		margin-top: 12rpx;
 		display: flex;
 		flex-direction: column;
-		gap: 8rpx;
+		gap: 10rpx;
 	}
 
 	.tool-row {
 		display: flex;
 		align-items: flex-start;
-		gap: 10rpx;
-		padding: 8rpx 10rpx;
-		border-radius: 10rpx;
+		gap: 12rpx;
+		padding: 10rpx 12rpx;
+		border-radius: 12rpx;
 		background: var(--cxk-surface-elevated, rgba(255, 255, 255, 0.84));
 		border: 1rpx solid var(--cxk-surface-border, rgba(14, 116, 144, 0.12));
 	}
@@ -3113,6 +3223,21 @@
 		color: #b45309;
 	}
 
+	[data-texture="abyss"] .tool-state.is-running {
+		background: rgba(56, 189, 248, 0.20);
+		color: #7dd3fc;
+	}
+
+	[data-texture="abyss"] .tool-state.is-done {
+		background: rgba(52, 211, 153, 0.18);
+		color: #6ee7b7;
+	}
+
+	[data-texture="abyss"] .tool-state.is-warn {
+		background: rgba(251, 191, 36, 0.18);
+		color: #fcd34d;
+	}
+
 	.tool-main {
 		flex: 1;
 		min-width: 0;
@@ -3122,7 +3247,7 @@
 		display: flex;
 		align-items: center;
 		flex-wrap: wrap;
-		gap: 6rpx;
+		gap: 8rpx;
 	}
 
 	.tool-label {
@@ -3138,6 +3263,8 @@
 		padding: 1rpx 8rpx;
 		border-radius: 6rpx;
 		max-width: 260rpx;
+		min-width: 0;
+		flex-shrink: 1;
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
@@ -3145,6 +3272,7 @@
 
 	.tool-ms {
 		margin-left: auto;
+		flex-shrink: 0;
 		font-size: 18rpx;
 		color: var(--cxk-text-muted, #647d96);
 		font-family: var(--cxk-font-num, inherit);
@@ -3152,40 +3280,48 @@
 	}
 
 	.tool-summary {
-		margin-top: 4rpx;
+		margin-top: 6rpx;
+		max-width: 100%;
 		font-size: 19rpx;
-		line-height: 1.45;
+		line-height: 1.55;
 		color: var(--cxk-text-sub, #3b5978);
+		display: -webkit-box;
+		-webkit-box-orient: vertical;
+		-webkit-line-clamp: 2;
+		overflow: hidden;
+		text-overflow: ellipsis;
 		word-break: break-all;
 	}
 
 	.sources-block {
-		margin-top: 14rpx;
-		padding: 14rpx 16rpx;
+		margin-top: 16rpx;
+		padding: 16rpx 18rpx;
 		background-color: var(--cxk-surface-sub, #f0f8fb);
 		border: 1rpx solid var(--cxk-surface-border, rgba(14, 116, 144, 0.14));
-		border-radius: 14rpx;
+		border-radius: 16rpx;
 	}
 
 	.sources-title,
 	.actions-title {
 		font-size: 21rpx;
 		font-weight: 700;
+		line-height: 1.4;
 		color: var(--cxk-text-sub, #3b5978);
-		margin-bottom: 10rpx;
+		margin-bottom: 12rpx;
 	}
 
 	.sources-list {
 		display: flex;
 		flex-direction: column;
-		gap: 8rpx;
+		gap: 10rpx;
 	}
 
 	.source-pill {
 		display: flex;
 		align-items: center;
-		gap: 10rpx;
-		padding: 10rpx 12rpx;
+		gap: 12rpx;
+		min-width: 0;
+		padding: 12rpx 14rpx;
 		border-radius: 12rpx;
 		background: var(--cxk-surface-elevated, #ffffff);
 		border: 1rpx solid var(--cxk-surface-border, rgba(14, 116, 144, 0.14));
@@ -3216,17 +3352,23 @@
 	}
 
 	.source-name {
+		display: -webkit-box;
+		-webkit-box-orient: vertical;
+		-webkit-line-clamp: 2;
+		overflow: hidden;
 		font-size: 22rpx;
+		line-height: 1.45;
 		font-weight: 600;
 		color: var(--cxk-text-main, #0f2942);
-		overflow: hidden;
 		text-overflow: ellipsis;
-		white-space: nowrap;
+		word-break: break-all;
 	}
 
 	.source-meta {
-		margin-top: 2rpx;
+		margin-top: 4rpx;
+		min-width: 0;
 		font-size: 18rpx;
+		line-height: 1.4;
 		color: var(--cxk-text-muted, #647d96);
 		overflow: hidden;
 		text-overflow: ellipsis;
@@ -3236,29 +3378,31 @@
 	.source-arrow {
 		font-size: 22rpx;
 		font-weight: 700;
+		line-height: 1.4;
 		color: var(--cxk-accent, #0e7490);
 		flex-shrink: 0;
 	}
 
 	.actions-block {
-		margin-top: 14rpx;
-		padding: 14rpx 16rpx;
+		margin-top: 16rpx;
+		padding: 16rpx 18rpx;
 		background-color: var(--cxk-surface-sub, #f0f8fb);
 		border: 1rpx solid var(--cxk-surface-border, rgba(14, 116, 144, 0.14));
-		border-radius: 14rpx;
+		border-radius: 16rpx;
 	}
 
 	.actions-grid {
 		display: flex;
 		flex-direction: column;
-		gap: 8rpx;
+		gap: 10rpx;
 	}
 
 	.action-chip-card {
 		display: flex;
 		align-items: center;
-		gap: 10rpx;
-		padding: 11rpx 14rpx;
+		gap: 12rpx;
+		min-width: 0;
+		padding: 12rpx 14rpx;
 		border-radius: 12rpx;
 		background: var(--cxk-surface-elevated, #ffffff);
 		border: 1rpx solid var(--cxk-chip-border, rgba(14, 116, 144, 0.22));
@@ -3278,6 +3422,7 @@
 
 	.action-chip-icon {
 		font-size: 26rpx;
+		line-height: 1.35;
 		flex-shrink: 0;
 	}
 
@@ -3289,6 +3434,7 @@
 	.action-chip-label {
 		font-size: 22rpx;
 		font-weight: 700;
+		line-height: 1.4;
 		color: var(--cxk-text-main, #0f2942);
 		overflow: hidden;
 		text-overflow: ellipsis;
@@ -3296,17 +3442,23 @@
 	}
 
 	.action-chip-desc {
-		margin-top: 2rpx;
+		margin-top: 4rpx;
+		max-width: 100%;
 		font-size: 18rpx;
+		line-height: 1.5;
 		color: var(--cxk-text-muted, #647d96);
+		display: -webkit-box;
+		-webkit-box-orient: vertical;
+		-webkit-line-clamp: 2;
 		overflow: hidden;
 		text-overflow: ellipsis;
-		white-space: nowrap;
+		word-break: break-all;
 	}
 
 	.action-chip-arrow {
 		font-size: 24rpx;
 		font-weight: 700;
+		line-height: 1.35;
 		color: var(--cxk-accent, #0e7490);
 		flex-shrink: 0;
 	}

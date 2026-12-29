@@ -57,8 +57,8 @@
 					</view>
 
 					<view class="note-box" v-if="item.note">
-						<text class="note-tag">打卡手记：</text>
-						<text class="note-content">{{ item.note }}</text>
+						<view class="note-tag">打卡手记：</view>
+						<view class="note-content">{{ item.note }}</view>
 					</view>
 
 					<view class="card-foot">
@@ -74,13 +74,14 @@
 				<view class="load-more" v-else-if="!hasMore">已显示全部 {{ total }} 条打卡足迹</view>
 			</view>
 
-			<EmptyState
-				v-else
-				title="还没有海岸打卡足迹"
-				description="前往福建/泉州海岸观察点，完成一次实地 GPS 定位打卡后将在这里留下足迹"
-				action-text="去浏览观察点"
-				@action="() => goSpots()"
-			></EmptyState>
+			<view v-else class="empty-wrap">
+				<EmptyState
+					title="还没有海岸打卡足迹"
+					description="前往福建/泉州海岸观察点，完成一次实地 GPS 定位打卡后将在这里留下足迹"
+					action-text="去浏览观察点"
+					@action="() => goSpots()"
+				></EmptyState>
+			</view>
 		</view>
 	</view>
 </template>
@@ -391,20 +392,31 @@
 
 	.note-box {
 		margin-top: 14rpx;
-		padding: 12rpx 16rpx;
+		padding: 14rpx 18rpx;
 		background-color: var(--cxk-surface-sub, #f0f8fb);
 		border-radius: 14rpx;
 		font-size: 22rpx;
-		line-height: 1.5;
+		line-height: 1.6;
 	}
 
 	.note-tag {
+		margin-bottom: 4rpx;
 		color: var(--cxk-accent, #0e7490);
 		font-weight: 600;
 	}
 
 	.note-content {
 		color: var(--cxk-text-sub, #3b5978);
+		display: -webkit-box;
+		-webkit-box-orient: vertical;
+		-webkit-line-clamp: 2;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		word-break: break-all;
+	}
+
+	.empty-wrap {
+		padding: 16rpx 0 40rpx;
 	}
 
 	.card-foot {

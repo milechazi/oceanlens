@@ -197,6 +197,22 @@ function ensureV3Tables(database) {
 		}
 	}
 
+	const chatLogCols = getTableColumns(database, 'ai_chat_logs')
+	if (chatLogCols.length > 0 && !chatLogCols.includes('req_id')) {
+		database.exec("ALTER TABLE ai_chat_logs ADD COLUMN req_id TEXT NOT NULL DEFAULT ''")
+		database.exec('CREATE INDEX IF NOT EXISTS idx_ai_chat_logs_req_id ON ai_chat_logs(req_id)')
+	}
+
+	const aiLogCols = getTableColumns(database, 'ai_call_logs')
+	if (aiLogCols.length > 0) {
+		if (!aiLogCols.includes('tool_call_count')) {
+			database.exec('ALTER TABLE ai_call_logs ADD COLUMN tool_call_count INTEGER NOT NULL DEFAULT 0')
+		}
+		if (!aiLogCols.includes('tool_trace_json')) {
+			database.exec("ALTER TABLE ai_call_logs ADD COLUMN tool_trace_json TEXT NOT NULL DEFAULT '[]'")
+		}
+	}
+
 	// 仅在独立运行尚未创建 articles 表时初始化种子数据，避免覆盖已存在的运维状态
 	if (!articlesExisted && Array.isArray(articlesData.ARTICLES) && articlesData.ARTICLES.length > 0) {
 		const countRow = database.prepare('SELECT COUNT(*) AS n FROM articles').get()

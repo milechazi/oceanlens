@@ -261,9 +261,9 @@
 	}
 
 	.desc {
-		margin-top: 12rpx;
+		margin-top: 14rpx;
 		font-size: 23rpx;
-		line-height: 1.58;
+		line-height: 1.62;
 		color: var(--cxk-text-sub, #3b5978);
 		display: -webkit-box;
 		-webkit-box-orient: vertical;

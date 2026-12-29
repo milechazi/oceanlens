@@ -10,7 +10,7 @@
 				<text class="eye-text">{{ visible ? '🙈' : '👁' }}</text>
 			</view>
 		</view>
-		<view class="field-error">{{ error || '' }}</view>
+		<view class="field-error" :class="{ 'error-shake': !!error }">{{ error || '' }}</view>
 	</view>
 </template>
 

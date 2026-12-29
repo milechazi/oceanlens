@@ -10,6 +10,7 @@ const {
 	isForeignKeyError,
 	buildRelationConflictMessage
 } = require('./_shared')
+const speciesKb = require('../services/species-kb')
 
 function refreshSpeciesCache() {
 	try {

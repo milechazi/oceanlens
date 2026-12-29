@@ -289,30 +289,32 @@
 
 	.hero-eyebrow {
 		font-size: 20rpx;
+		line-height: 1.5;
 		letter-spacing: 4rpx;
 		color: rgba(255, 255, 255, 0.6);
 	}
 
 	.hero-title {
-		margin-top: 12rpx;
+		margin-top: 14rpx;
 		font-size: 62rpx;
 		font-weight: 700;
+		line-height: 1.15;
 		letter-spacing: 6rpx;
 		color: #FFFFFF;
 		text-shadow: 0 8rpx 26rpx rgba(0, 0, 0, 0.35);
 	}
 
 	.hero-sub {
-		margin-top: 16rpx;
-		font-size: 24rpx;
-		line-height: 1.75;
+		margin-top: 18rpx;
+		font-size: 25rpx;
+		line-height: 1.85;
 		color: rgba(255, 255, 255, 0.82);
 	}
 
 	.hero-stats {
 		display: flex;
 		align-items: center;
-		margin-top: 30rpx;
+		margin-top: 32rpx;
 		padding: 20rpx 0;
 		border-radius: 20rpx;
 		background-color: rgba(255, 255, 255, 0.1);
@@ -346,10 +348,10 @@
 
 	/* ================= 群系卡 ================= */
 	.biome-list {
-		padding: 24rpx 22rpx 0;
+		padding: 28rpx 24rpx 0;
 		display: flex;
 		flex-direction: column;
-		gap: 28rpx;
+		gap: 30rpx;
 	}
 
 	.biome-card {
@@ -435,21 +437,30 @@
 	.card-title-wrap {
 		position: absolute;
 		left: 26rpx;
-		right: 140rpx;
-		bottom: 24rpx;
+		right: 146rpx;
+		bottom: 26rpx;
 	}
 
 	.card-name {
 		font-size: 44rpx;
 		font-weight: 700;
+		line-height: 1.25;
+		letter-spacing: 1rpx;
 		color: #FFFFFF;
 		text-shadow: 0 6rpx 20rpx rgba(0, 0, 0, 0.4);
 	}
 
 	.card-sub {
-		margin-top: 6rpx;
+		margin-top: 10rpx;
 		font-size: 22rpx;
+		line-height: 1.55;
 		color: rgba(255, 255, 255, 0.82);
+		display: -webkit-box;
+		-webkit-box-orient: vertical;
+		-webkit-line-clamp: 2;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		word-break: break-all;
 	}
 
 	.card-play {
@@ -473,21 +484,21 @@
 	}
 
 	.card-body {
-		padding: 22rpx 24rpx 24rpx;
+		padding: 24rpx 26rpx 28rpx;
 	}
 
 	.metric-row {
 		display: grid;
 		grid-template-columns: repeat(4, 1fr);
-		gap: 10rpx;
+		gap: 12rpx;
 	}
 
 	.metric {
 		display: flex;
 		flex-direction: column;
 		align-items: center;
-		gap: 4rpx;
-		padding: 14rpx 6rpx;
+		gap: 6rpx;
+		padding: 16rpx 6rpx;
 		border-radius: 14rpx;
 		background-color: var(--cxk-surface-sub, #f0f8fb);
 		border: 1rpx solid var(--cxk-surface-border, rgba(14, 116, 144, 0.12));
@@ -499,19 +510,21 @@
 
 	.metric-label {
 		font-size: 17rpx;
+		line-height: 1.45;
 		color: var(--cxk-text-muted, #647d96);
 		text-align: center;
 	}
 
 	.chain-preview {
-		margin-top: 18rpx;
-		padding: 16rpx 18rpx;
+		margin-top: 20rpx;
+		padding: 18rpx 20rpx;
 		border-radius: 16rpx;
 		background: linear-gradient(135deg, #08202F 0%, #0C4A60 100%);
 	}
 
 	.chain-title {
 		font-size: 19rpx;
+		line-height: 1.5;
 		color: rgba(255, 255, 255, 0.6);
 	}
 
@@ -520,7 +533,8 @@
 		align-items: center;
 		flex-wrap: wrap;
 		gap: 6rpx;
-		margin-top: 8rpx;
+		margin-top: 10rpx;
+		line-height: 1.6;
 	}
 
 	.chain-node {
@@ -535,8 +549,8 @@
 
 	.card-actions {
 		display: flex;
-		gap: 14rpx;
-		margin-top: 20rpx;
+		gap: 16rpx;
+		margin-top: 22rpx;
 	}
 
 	.action-btn {

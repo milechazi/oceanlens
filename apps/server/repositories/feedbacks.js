@@ -26,10 +26,23 @@ function insertFeedback({ userId, type, content, contact, clientIp }) {
 
 function getAdminOverview() {
 	const db = getDb()
+	const archived = db.prepare(`
+		SELECT
+			COALESCE(SUM(CASE WHEN metric = 'recognition' THEN events ELSE 0 END), 0) AS recognitions,
+			COALESCE(SUM(CASE WHEN metric = 'feedback' THEN events ELSE 0 END), 0) AS feedbacks,
+			COALESCE(SUM(CASE WHEN metric = 'checkin' THEN events ELSE 0 END), 0) AS checkins,
+			COALESCE(SUM(CASE WHEN metric = 'chat' AND bucket = 'bad' THEN events ELSE 0 END), 0) AS bad_chats
+		FROM privacy_counts
+	`).get()
+	const archivedAi = db.prepare('SELECT COALESCE(SUM(calls), 0) AS n FROM privacy_ai_totals').get()
 	const topSpecies = db.prepare(`
-		SELECT species_name AS name, COUNT(*) AS count
-		FROM recognitions
-		GROUP BY species_name
+		WITH species_counts AS (
+			SELECT species_name AS name, COUNT(*) AS n FROM recognitions GROUP BY species_name
+			UNION ALL
+			SELECT s.name, p.events FROM privacy_counts p JOIN species s ON s.id = p.category
+			WHERE p.metric = 'recognition' AND p.category > 0 AND p.events >= 5
+		)
+		SELECT name, SUM(n) AS count FROM species_counts GROUP BY name
 		ORDER BY count DESC, name ASC
 		LIMIT 10
 	`).all().map((row) => ({ name: String(row.name), count: Number(row.count) }))
@@ -38,21 +51,27 @@ function getAdminOverview() {
 	const aiCalls24hRow = db.prepare('SELECT COUNT(*) AS n FROM ai_call_logs WHERE created_at >= ?').get(since24h)
 
 	return {
+		privacyConflictCount: countValue(`
+			SELECT (SELECT count(*) FROM checkins
+			        WHERE user_id <> '' AND actor_key NOT IN ('', 'u:' || user_id))
+			     + (SELECT count(*) FROM spot_favorites
+			        WHERE user_id <> '' AND actor_key NOT IN ('', 'u:' || user_id)) AS n
+		`),
 		userCount: countValue('SELECT COUNT(*) AS n FROM users'),
 		disabledUserCount: countValue('SELECT COUNT(*) AS n FROM users WHERE status = 0'),
-		recognitionCount: countValue('SELECT COUNT(*) AS n FROM recognitions'),
+		recognitionCount: countValue('SELECT COUNT(*) AS n FROM recognitions') + Number(archived.recognitions || 0),
 		favoriteCount: countValue('SELECT COUNT(*) AS n FROM favorites'),
 		pendingFeedbackCount: countValue("SELECT COUNT(*) AS n FROM feedbacks WHERE status = 'pending'"),
-		totalFeedbackCount: countValue('SELECT COUNT(*) AS n FROM feedbacks'),
+		totalFeedbackCount: countValue('SELECT COUNT(*) AS n FROM feedbacks') + Number(archived.feedbacks || 0),
 		inviteUsedCount: countValue('SELECT COALESCE(SUM(used_count), 0) AS n FROM invite_codes'),
 		inviteTotalCount: countValue('SELECT COUNT(*) AS n FROM invite_codes'),
-		aiCallCount: countValue('SELECT COUNT(*) AS n FROM ai_call_logs'),
+		aiCallCount: countValue('SELECT COUNT(*) AS n FROM ai_call_logs') + Number(archivedAi.n || 0),
 		aiCalls24h: Number(aiCalls24hRow && aiCalls24hRow.n) || 0,
 		speciesCount: countValue('SELECT COUNT(*) AS n FROM species WHERE status = 1'),
 		articleCount: countValue('SELECT COUNT(*) AS n FROM articles WHERE status = 1'),
 		spotCount: countValue('SELECT COUNT(*) AS n FROM coastal_spots WHERE status = 1'),
-		checkinCount: countValue('SELECT COUNT(*) AS n FROM checkins'),
-		badChatCount: countValue('SELECT COUNT(*) AS n FROM ai_chat_logs WHERE is_bad = 1'),
+		checkinCount: countValue('SELECT COUNT(*) AS n FROM checkins') + Number(archived.checkins || 0),
+		badChatCount: countValue('SELECT COUNT(*) AS n FROM ai_chat_logs WHERE is_bad = 1') + Number(archived.bad_chats || 0),
 		topSpecies
 	}
 }

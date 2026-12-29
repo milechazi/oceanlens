@@ -64,6 +64,8 @@ const dialogVisible = shallowRef(false)
 const submitting = shallowRef(false)
 const editingId = shallowRef(null)
 const formRef = useTemplateRef('spotFormRef')
+// 与物种/专栏弹窗一致：close 开始就换 key，立即作废旧上传。
+const spotUploadEpoch = shallowRef(0)
 
 const form = reactive({
   name: '',
@@ -137,6 +139,10 @@ function resetSpotForm() {
   form.isRecommend = false
   form.sortOrder = 0
   formRef.value?.clearValidate()
+}
+
+function handleSpotClose() {
+  spotUploadEpoch.value += 1
 }
 
 function openCreate() {
@@ -369,8 +375,8 @@ onMounted(() => {
 
     <div class="table-card">
       <el-table :data="list" v-loading="loading" stripe empty-text="暂无海岸观察点数据">
-        <el-table-column prop="id" label="ID" width="64" align="center" />
-        <el-table-column label="封面" width="90" align="center">
+            <el-table-column prop="id" label="ID" width="56" align="center" />
+            <el-table-column label="封面" width="80" align="center">
           <template #default="{ row }">
             <el-image
               v-if="resolveMediaUrl(row.image)"
@@ -392,14 +398,14 @@ onMounted(() => {
             <div class="spot-sub">{{ row.district }} · {{ row.category }}</div>
           </template>
         </el-table-column>
-        <el-table-column label="经纬度坐标" width="166">
+            <el-table-column label="经纬度坐标" width="156">
           <template #default="{ row }">
             <span class="mono-text coord-text">
               {{ Number(row.lng).toFixed(4) }}, {{ Number(row.lat).toFixed(4) }}
             </span>
           </template>
         </el-table-column>
-        <el-table-column label="关联数据" width="128" align="center">
+            <el-table-column label="关联数据" width="118" align="center">
           <template #default="{ row }">
             <div class="rel-badges">
               <el-tag size="small" type="info">讲解 {{ row.guideCount ?? 0 }}</el-tag>
@@ -407,7 +413,7 @@ onMounted(() => {
             </div>
           </template>
         </el-table-column>
-        <el-table-column label="排序值" width="146" align="center">
+            <el-table-column label="排序值" width="140" align="center">
           <template #default="{ row }">
             <div class="sort-cell">
               <el-input-number
@@ -430,7 +436,7 @@ onMounted(() => {
             </div>
           </template>
         </el-table-column>
-        <el-table-column label="上架状态" width="104" align="center">
+            <el-table-column label="上架状态" width="96" align="center">
           <template #default="{ row }">
             <el-switch
               :model-value="row.status"
@@ -441,7 +447,7 @@ onMounted(() => {
             />
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="218" fixed="right">
+            <el-table-column label="操作" width="210" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" :icon="Document" @click="openGuidesDrawer(row)">讲解词</el-button>
             <el-button link type="primary" :icon="Edit" @click="openEdit(row)">编辑</el-button>
@@ -470,6 +476,7 @@ onMounted(() => {
       :title="editingId ? '编辑海岸生态观察点' : '新增海岸生态观察点'"
       width="740px"
       :close-on-click-modal="false"
+      @close="handleSpotClose"
       @closed="resetSpotForm"
     >
       <el-form ref="spotFormRef" :model="form" :rules="rules" label-width="104px">
@@ -527,7 +534,10 @@ onMounted(() => {
           </el-col>
           <el-col :span="24">
             <el-form-item label="封面图片" prop="image">
-              <ImageUploader v-model="form.image" />
+              <ImageUploader
+                :key="`spot-${dialogVisible}-${spotUploadEpoch}-${editingId ?? 'new'}`"
+                v-model="form.image"
+              />
             </el-form-item>
           </el-col>
           <el-col :span="24">

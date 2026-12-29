@@ -1,6 +1,6 @@
 /**
  * 管理端 Axios 请求封装：
- * - 自动注入 Bearer Token；
+ * - 自动注入 Bearer Token（仅存 sessionStorage，关闭标签页即失效）；
  * - 统一解包 { code, message, data, errors }；
  * - 401 统一清会话并触发外部跳转回调；
  * - responseType='blob' 报错先解包 JSON 文本再抛可读 Error；
@@ -41,7 +41,7 @@ const request = axios.create({
 })
 
 request.interceptors.request.use((config) => {
-  const token = localStorage.getItem(TOKEN_KEY)
+  const token = sessionStorage.getItem(TOKEN_KEY)
   if (token) {
     config.headers.Authorization = `Bearer ${token}`
   }
@@ -59,6 +59,9 @@ function buildError({ code, message, data, errors, status, requestId }) {
 }
 
 function clearSession() {
+  sessionStorage.removeItem(TOKEN_KEY)
+  sessionStorage.removeItem(ADMIN_KEY)
+  // 清理旧版本遗留在 localStorage 中的凭据，避免长期驻留
   localStorage.removeItem(TOKEN_KEY)
   localStorage.removeItem(ADMIN_KEY)
 }

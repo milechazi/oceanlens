@@ -463,7 +463,7 @@
 		top: 0;
 		z-index: 20;
 		margin: 0 -20rpx 6rpx;
-		padding: 12rpx 20rpx 8rpx;
+		padding: 14rpx 20rpx 14rpx;
 		background-color: var(--cxk-nav-bg, #f3f9fc);
 		backdrop-filter: blur(18rpx);
 		border-bottom: 1rpx solid var(--cxk-surface-border, rgba(14, 116, 144, 0.12));
@@ -540,19 +540,20 @@
 		display: flex;
 		flex-direction: row;
 		white-space: nowrap;
-		margin-bottom: 14rpx;
+		margin-bottom: 16rpx;
 	}
 
 	.filter-bar.sub {
-		margin-bottom: 10rpx;
+		margin-bottom: 2rpx;
 	}
 
 	.filter-chip {
 		display: inline-flex;
 		align-items: center;
-		height: 58rpx;
-		padding: 0 24rpx;
-		margin-right: 14rpx;
+		flex-shrink: 0;
+		height: 60rpx;
+		padding: 0 26rpx;
+		margin-right: 16rpx;
 		font-size: 24rpx;
 		color: var(--cxk-chip-text, #0f2942);
 		background-color: var(--cxk-chip-bg, rgba(255, 255, 255, 0.9));
@@ -579,9 +580,10 @@
 	.level-chip {
 		display: inline-flex;
 		align-items: center;
-		height: 48rpx;
-		padding: 0 20rpx;
-		margin-right: 12rpx;
+		flex-shrink: 0;
+		height: 50rpx;
+		padding: 0 22rpx;
+		margin-right: 14rpx;
 		font-size: 22rpx;
 		color: var(--cxk-chip-text, #0f2942);
 		background-color: var(--cxk-chip-bg, rgba(255, 255, 255, 0.9));
@@ -603,7 +605,7 @@
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
-		padding: 12rpx 6rpx 18rpx;
+		padding: 14rpx 6rpx 18rpx;
 	}
 
 	.result-text {
@@ -625,15 +627,16 @@
 	}
 	/* 生境快筛：比类群行更轻，作为"从潮间带到深海"的第一层入口 */
 	.zone-bar {
-		margin-bottom: 10rpx;
+		margin-bottom: 12rpx;
 	}
 
 	.zone-chip {
 		display: inline-flex;
 		align-items: center;
-		height: 54rpx;
-		padding: 0 22rpx;
-		margin-right: 12rpx;
+		flex-shrink: 0;
+		height: 56rpx;
+		padding: 0 24rpx;
+		margin-right: 14rpx;
 		font-size: 23rpx;
 		color: var(--cxk-chip-text, #0f2942);
 		background-color: var(--cxk-chip-bg, rgba(255, 255, 255, 0.9));

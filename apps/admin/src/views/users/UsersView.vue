@@ -2,7 +2,7 @@
 import { computed, onMounted, reactive, shallowRef } from 'vue'
 import { ElMessage, ElMessageBox } from '@/utils/element-plus'
 import { Refresh, Search } from '@element-plus/icons-vue'
-import { fetchInvites, fetchUsers, updateUserStatus } from '../../api'
+import { fetchInvites, fetchUserDetail, fetchUsers, updateUserStatus } from '../../api'
 import { usePagedList } from '../../composables/usePagedList'
 import { formatTime } from '../../utils/format'
 
@@ -30,24 +30,44 @@ const {
 })
 
 const statusPendingIds = shallowRef(new Set())
+const detailVisible = shallowRef(false)
+const detailLoading = shallowRef(false)
+const detailUser = shallowRef(null)
+let detailReqSeq = 0
+
+async function openUserDetail(row) {
+  const seq = ++detailReqSeq
+  detailVisible.value = true
+  detailLoading.value = true
+  detailUser.value = null
+  try {
+    const res = await fetchUserDetail(row.id)
+    if (seq === detailReqSeq) detailUser.value = res?.user || null
+  } catch {
+    if (seq === detailReqSeq) detailVisible.value = false
+  } finally {
+    if (seq === detailReqSeq) detailLoading.value = false
+  }
+}
 
 async function handleToggleUserStatus(row, nextVal) {
   if (statusPendingIds.value.has(row.id)) return
 
-  if (nextVal === 0) {
-    try {
-      await ElMessageBox.confirm(
-        `确定停用用户「${row.nickname || row.username}」吗？停用后该用户将被严格限制为「写接口 403、读接口 200」。`,
-        '停用账号确认',
-        {
-          type: 'warning',
-          confirmButtonText: '确认停用',
-          cancelButtonText: '取消'
-        }
-      )
-    } catch {
-      return
-    }
+  try {
+    const message = nextVal === 0
+      ? `确定停用用户「${row.nickname || row.username}」吗？停用后该用户将被严格限制为「写接口 403、读接口 200」。`
+      : `确定恢复用户「${row.nickname || row.username}」吗？恢复后该用户可以继续使用写入功能。`
+    await ElMessageBox.confirm(
+      message,
+      nextVal === 0 ? '停用账号确认' : '恢复账号确认',
+      {
+        type: 'warning',
+        confirmButtonText: nextVal === 0 ? '确认停用' : '确认恢复',
+        cancelButtonText: '取消'
+      }
+    )
+  } catch {
+    return
   }
 
   const nextSet = new Set(statusPendingIds.value)
@@ -192,28 +212,28 @@ onMounted(() => {
 
         <div class="table-card">
           <el-table :data="userList" v-loading="userLoading" stripe empty-text="暂无注册用户">
-            <el-table-column prop="username" label="账号" min-width="130" />
-            <el-table-column prop="nickname" label="昵称" min-width="130" />
-            <el-table-column label="学号 / 编号" width="130">
+            <el-table-column prop="username" label="账号" min-width="120" />
+            <el-table-column prop="nickname" label="昵称" min-width="120" />
+            <el-table-column label="学号 / 编号" width="120">
               <template #default="{ row }">{{ row.studentId || row.student_id || '未填写' }}</template>
             </el-table-column>
-            <el-table-column label="最近设备号（脱敏）" width="166">
+            <el-table-column label="最近设备号（脱敏）" width="150">
               <template #default="{ row }">
                 <span class="mono-text muted-cell">{{ row.deviceIdMasked || '未上报' }}</span>
               </template>
             </el-table-column>
-            <el-table-column label="识图 / 收藏" width="120" align="center">
+            <el-table-column label="识图 / 收藏" width="110" align="center">
               <template #default="{ row }">
                 {{ row.recognitionCount ?? 0 }} 次 / {{ row.favoriteCount ?? 0 }} 藏
               </template>
             </el-table-column>
-            <el-table-column label="最近登录" width="144">
+            <el-table-column label="最近登录" width="134">
               <template #default="{ row }">{{ formatTime(row.lastLoginAt ?? row.last_login_at) }}</template>
             </el-table-column>
-            <el-table-column label="注册时间" width="144">
+            <el-table-column label="注册时间" width="134">
               <template #default="{ row }">{{ formatTime(row.createdAt ?? row.created_at) }}</template>
             </el-table-column>
-            <el-table-column label="账号风控状态" width="148" fixed="right" align="center">
+            <el-table-column label="账号操作" width="220" fixed="right" align="center">
               <template #default="{ row }">
                 <div class="status-cell">
                   <el-switch
@@ -226,6 +246,9 @@ onMounted(() => {
                   <el-tag :type="(row.status ?? 1) === 1 ? 'success' : 'danger'" size="small">
                     {{ (row.status ?? 1) === 1 ? '正常' : '停用' }}
                   </el-tag>
+                  <el-button link type="primary" size="small" @click="openUserDetail(row)">
+                    查看详情
+                  </el-button>
                 </div>
               </template>
             </el-table-column>
@@ -305,6 +328,41 @@ onMounted(() => {
         </div>
       </el-tab-pane>
     </el-tabs>
+
+    <el-drawer v-model="detailVisible" title="用户详情" size="420px">
+      <div v-loading="detailLoading" class="user-detail-drawer">
+        <template v-if="detailUser">
+          <div class="detail-identity">
+            <div class="detail-avatar">{{ (detailUser.nickname || detailUser.username || '用').slice(0, 1) }}</div>
+            <div>
+              <strong>{{ detailUser.nickname || '未设置昵称' }}</strong>
+              <span>{{ detailUser.username }}</span>
+            </div>
+          </div>
+          <el-descriptions :column="1" border>
+            <el-descriptions-item label="账号状态">
+              <el-tag :type="detailUser.status === 1 ? 'success' : 'danger'">
+                {{ detailUser.status === 1 ? '正常' : '停用' }}
+              </el-tag>
+            </el-descriptions-item>
+            <el-descriptions-item label="学号 / 编号">{{ detailUser.studentId || '未填写' }}</el-descriptions-item>
+            <el-descriptions-item label="个人简介">{{ detailUser.bio || '未填写' }}</el-descriptions-item>
+            <el-descriptions-item label="设备号">{{ detailUser.deviceIdMasked || '未上报' }}</el-descriptions-item>
+            <el-descriptions-item label="识别记录">{{ detailUser.recognitionCount ?? 0 }} 条</el-descriptions-item>
+            <el-descriptions-item label="收藏物种">{{ detailUser.favoriteCount ?? 0 }} 个</el-descriptions-item>
+            <el-descriptions-item label="注册时间">{{ formatTime(detailUser.createdAt) }}</el-descriptions-item>
+            <el-descriptions-item label="最近登录">{{ formatTime(detailUser.lastLoginAt) }}</el-descriptions-item>
+          </el-descriptions>
+          <el-alert
+            class="detail-notice"
+            title="当前仅开放脱敏详情查看。资料代管、分组、标签、权限覆盖和高风险账号操作将在后续批次接入，并保留服务端审计。"
+            type="info"
+            :closable="false"
+            show-icon
+          />
+        </template>
+      </div>
+    </el-drawer>
   </div>
 </template>
 
@@ -319,6 +377,44 @@ onMounted(() => {
   align-items: center;
   justify-content: center;
   gap: 8px;
+}
+
+.user-detail-drawer {
+  min-height: 220px;
+}
+
+.detail-identity {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 18px;
+}
+
+.detail-identity strong,
+.detail-identity span {
+  display: block;
+}
+
+.detail-identity span {
+  margin-top: 4px;
+  color: var(--ocean-muted);
+  font-size: 12px;
+}
+
+.detail-avatar {
+  display: grid;
+  width: 42px;
+  height: 42px;
+  place-items: center;
+  color: #fff;
+  font-size: 18px;
+  font-weight: 700;
+  background: linear-gradient(135deg, var(--ocean-primary), var(--ocean-teal));
+  border-radius: 50%;
+}
+
+.detail-notice {
+  margin-top: 18px;
 }
 
 .invite-summary {

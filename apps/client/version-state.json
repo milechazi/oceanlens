@@ -1,0 +1,4 @@
+{
+  "committedFloor": 310,
+  "note": "仓库内兜底的「已发码下限」；跨工作树的权威记录在 <git 公共目录>/oceanlens/app-version.json，本文件只在独立 clone（全新 .git）时兜底。prepare 后请与 manifest.json 一起提交。"
+}

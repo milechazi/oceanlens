@@ -42,13 +42,14 @@ function resolveRedirect() {
 
 async function submit() {
   if (submitting.value) return
+  submitting.value = true
   try {
     await formRef.value.validate()
   } catch {
+    submitting.value = false
     return
   }
 
-  submitting.value = true
   try {
     await auth.login({
       username: form.username,

@@ -102,6 +102,7 @@ module.exports = {
 	getPublishedArticleById: articlesRepo.getPublishedArticleById,
 	getPublishedArticlesByIds: articlesRepo.getPublishedArticlesByIds,
 	getArticleById: articlesRepo.getArticleById,
+	getPublishedArticlesSignature: articlesRepo.getPublishedArticlesSignature,
 
 	// 反馈与后台总览
 	insertFeedback: feedbacksRepo.insertFeedback,

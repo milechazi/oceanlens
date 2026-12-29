@@ -1,4 +1,5 @@
 const crypto = require('node:crypto')
+const { isIP, SocketAddress } = require('node:net')
 const zlib = require('node:zlib')
 const config = require('../config')
 const { CODES, HttpError } = require('./errors')
@@ -90,9 +91,9 @@ function applyCors(req, res) {
 		res.setHeader('Access-Control-Allow-Origin', origin)
 		appendVary(res, 'Origin')
 	}
-	res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Device-Id, X-Request-Id')
+	res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Device-Id, X-Request-Id, If-None-Match')
 	res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, PUT, DELETE, OPTIONS')
-	res.setHeader('Access-Control-Expose-Headers', 'X-Request-Id, Content-Disposition')
+	res.setHeader('Access-Control-Expose-Headers', 'X-Request-Id, Content-Disposition, ETag')
 	res.setHeader('Access-Control-Max-Age', '86400')
 }
 
@@ -122,12 +123,91 @@ function sendJSON(res, status, payload) {
 	res.end(body)
 }
 
+function matchesIfNoneMatch(req, etag) {
+	const raw = String((req && req.headers && req.headers['if-none-match']) || '').trim()
+	if (!raw || !etag) return false
+	return raw.split(',').some((item) => {
+		const token = item.trim()
+		return token === '*' || token === etag || token.replace(/^W\//, '') === etag.replace(/^W\//, '')
+	})
+}
+
 function sendOk(res, data) {
 	sendJSON(res, 200, {
 		code: CODES.OK,
 		message: 'ok',
 		data: data === undefined ? null : data
 	})
+}
+
+/**
+ * 面向公开只读目录接口（首页/瀑布流/群系）的条件缓存出口：
+ * - 返回弱 ETag 与短周期 Cache-Control，客户端带 If-None-Match 命中时直返 304 零响应体；
+ * - 完整保留 X-Request-Id 与安全响应头三件套，不改动私密/鉴权接口的 no-store 策略。
+ */
+function sendOkCached(req, res, dataOrFactory, options = {}) {
+	if (res.writableEnded) return
+	const cacheControl = options.cacheControl || 'public, max-age=30, must-revalidate'
+	const reqId = res.requestId || res.getHeader('X-Request-Id')
+	let etag = options.etag || ''
+
+	if (etag && matchesIfNoneMatch(req, etag)) {
+		const headers = {
+			ETag: etag,
+			'Cache-Control': cacheControl,
+			'X-Content-Type-Options': SECURITY_HEADERS['X-Content-Type-Options'],
+			'X-Frame-Options': SECURITY_HEADERS['X-Frame-Options'],
+			'Referrer-Policy': SECURITY_HEADERS['Referrer-Policy']
+		}
+		if (reqId) headers['X-Request-Id'] = String(reqId)
+		appendVary(res, 'Accept-Encoding')
+		res.writeHead(304, headers)
+		res.end()
+		return
+	}
+
+	const data = typeof dataOrFactory === 'function' ? dataOrFactory() : dataOrFactory
+	const raw = JSON.stringify({
+		code: CODES.OK,
+		message: 'ok',
+		data: data === undefined ? null : data
+	})
+	if (!etag) {
+		etag = 'W/"' + crypto.createHash('sha256').update(raw).digest('hex').slice(0, 16) + '"'
+		if (matchesIfNoneMatch(req, etag)) {
+			const headers = {
+				ETag: etag,
+				'Cache-Control': cacheControl,
+				'X-Content-Type-Options': SECURITY_HEADERS['X-Content-Type-Options'],
+				'X-Frame-Options': SECURITY_HEADERS['X-Frame-Options'],
+				'Referrer-Policy': SECURITY_HEADERS['Referrer-Policy']
+			}
+			if (reqId) headers['X-Request-Id'] = String(reqId)
+			appendVary(res, 'Accept-Encoding')
+			res.writeHead(304, headers)
+			res.end()
+			return
+		}
+	}
+
+	let body = Buffer.from(raw, 'utf8')
+	const headers = {
+		'Content-Type': 'application/json; charset=utf-8',
+		'Cache-Control': cacheControl,
+		ETag: etag,
+		'X-Content-Type-Options': SECURITY_HEADERS['X-Content-Type-Options'],
+		'X-Frame-Options': SECURITY_HEADERS['X-Frame-Options'],
+		'Referrer-Policy': SECURITY_HEADERS['Referrer-Policy']
+	}
+	if (reqId) headers['X-Request-Id'] = String(reqId)
+	if (body.length > GZIP_MIN_BYTES && acceptsGzip(res)) {
+		body = zlib.gzipSync(body)
+		headers['Content-Encoding'] = 'gzip'
+		appendVary(res, 'Accept-Encoding')
+	}
+	headers['Content-Length'] = body.length
+	res.writeHead(200, headers)
+	res.end(body)
 }
 
 function sendError(res, error) {
@@ -156,19 +236,32 @@ function sendOptions(req, res) {
 	res.end()
 }
 
-/**
- * 取客户端 IP。
- * TRUST_PROXY=1 时以 X-Forwarded-For 第一段为准（Nginx 反代场景）；
- * 否则只看 socket 地址，避免客户端自己伪造该头绕过登录限流。
- */
+const LOCAL_PROXIES = new Set(['127.0.0.1', '::1'])
+
+// 统一 IPv6 等价写法和 IPv4 映射地址，避免同一来源分散到多个限流桶。
+function normalizeIp(address) {
+	if (!address || address.includes('%')) return ''
+	const family = isIP(address)
+	if (family === 4) return address
+	if (family !== 6) return ''
+	const ip = new SocketAddress({ address, family: 'ipv6' }).address
+	return ip.replace(/^::ffff:(?=\d+\.)/, '')
+}
+
+// TRUST_PROXY 开启时仅信任本机反代。每个代理必须覆盖 XFF 或在右侧追加实际对端。
 function clientIp(req) {
-	if (config.TRUST_PROXY) {
-		const forwarded = String(req.headers['x-forwarded-for'] || '')
-		const first = forwarded.split(',')[0].trim()
-		if (first) return first
+	const peer = normalizeIp(req.socket.remoteAddress)
+	if (!config.TRUST_PROXY || !LOCAL_PROXIES.has(peer)) return peer
+
+	const forwarded = req.headers['x-forwarded-for']
+	if (typeof forwarded !== 'string') return peer
+	const hops = forwarded.split(',')
+	for (let i = hops.length - 1; i >= 0; i--) {
+		const ip = normalizeIp(hops[i].trim())
+		if (!ip) return peer
+		if (!LOCAL_PROXIES.has(ip)) return ip
 	}
-	const raw = String(req.socket.remoteAddress || '')
-	return raw.replace(/^::ffff:/, '')
+	return peer
 }
 
 /**
@@ -240,6 +333,7 @@ module.exports = {
 	attachRequestContext,
 	sendJSON,
 	sendOk,
+	sendOkCached,
 	sendError,
 	sendOptions,
 	clientIp,

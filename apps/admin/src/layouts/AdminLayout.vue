@@ -35,7 +35,7 @@ const menuItems = [
   { path: '/content', title: '物种与科普专栏', icon: Collection },
   { path: '/users', title: '用户与邀请码', icon: UserFilled },
   { path: '/checkins', title: 'GPS 打卡记录', icon: Compass },
-  { path: '/ai-quality', title: 'AI 问答质检', icon: ChatDotRound },
+  { path: '/ai-quality', title: 'AI 质检与智能体监控', icon: ChatDotRound },
   { path: '/feedback', title: '意见反馈处理', icon: MessageBox }
 ]
 
@@ -154,7 +154,7 @@ async function submitPassword() {
         <span class="brand-mark">海</span>
         <div v-show="!collapsed" class="brand-text">
           <strong>观海识物 OceanLens</strong>
-          <span>管理控制台 v3.0</span>
+          <span>管理控制台 v4.1</span>
         </div>
       </div>
 
@@ -243,7 +243,11 @@ async function submitPassword() {
       </header>
 
       <main class="admin-content">
-        <router-view :key="viewKey" />
+        <router-view v-slot="{ Component }">
+          <transition name="page-fade" mode="out-in">
+            <component :is="Component" :key="`${route.fullPath}-${viewKey}`" />
+          </transition>
+        </router-view>
       </main>
     </div>
 

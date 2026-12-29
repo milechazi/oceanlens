@@ -15,6 +15,7 @@ function mapChatLogRow(row, withFullBody = false) {
 	if (!row) return null
 	const base = {
 		id: Number(row.id),
+		reqId: String(row.req_id || ''),
 		conversationId: String(row.conversation_id || ''),
 		userId: String(row.user_id || ''),
 		username: String(row.username || (row.user_id ? row.user_id : '游客')),
@@ -47,11 +48,12 @@ function insertChatLog(entry = {}) {
 	const info = database
 		.prepare(
 			`INSERT INTO ai_chat_logs (
-				conversation_id, user_id, device_id, spot_id, species_id,
+				req_id, conversation_id, user_id, device_id, spot_id, species_id,
 				question, answer, provider, model, is_bad, bad_reason, error_msg, created_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 		)
 		.run(
+			String(entry.reqId || '').trim().slice(0, 64),
 			String(entry.conversationId || '').slice(0, 64),
 			String(entry.userId || '').slice(0, 64),
 			String(entry.deviceId || '').slice(0, 64),
@@ -70,7 +72,17 @@ function insertChatLog(entry = {}) {
 	return getChatLogById(Number(info.lastInsertRowid))
 }
 
-function listChatLogs({ keyword = '', isBad = null, spotId = null, speciesId = null, page = 1, pageSize = 20 } = {}) {
+function listChatLogs({
+	keyword = '',
+	isBad = null,
+	hasError = null,
+	startMs = null,
+	endMs = null,
+	spotId = null,
+	speciesId = null,
+	page = 1,
+	pageSize = 20
+} = {}) {
 	const database = getDb()
 	const clauses = []
 	const params = []
@@ -78,6 +90,19 @@ function listChatLogs({ keyword = '', isBad = null, spotId = null, speciesId = n
 	if (isBad === 0 || isBad === 1) {
 		clauses.push('l.is_bad = ?')
 		params.push(isBad)
+	}
+	if (hasError === 1) {
+		clauses.push("TRIM(COALESCE(l.error_msg, '')) <> ''")
+	} else if (hasError === 0) {
+		clauses.push("TRIM(COALESCE(l.error_msg, '')) = ''")
+	}
+	if (Number.isFinite(startMs)) {
+		clauses.push('l.created_at >= ?')
+		params.push(Number(startMs))
+	}
+	if (Number.isFinite(endMs)) {
+		clauses.push('l.created_at <= ?')
+		params.push(Number(endMs))
 	}
 	if (spotId !== null && spotId !== undefined) {
 		clauses.push('l.spot_id = ?')
@@ -90,8 +115,8 @@ function listChatLogs({ keyword = '', isBad = null, spotId = null, speciesId = n
 	const kw = String(keyword || '').trim()
 	if (kw) {
 		const like = `%${kw}%`
-		clauses.push('(l.question LIKE ? OR l.answer LIKE ? OR l.bad_reason LIKE ? OR l.model LIKE ? OR u.username LIKE ?)')
-		params.push(like, like, like, like, like)
+		clauses.push('(l.question LIKE ? OR l.answer LIKE ? OR l.bad_reason LIKE ? OR l.model LIKE ? OR u.username LIKE ? OR l.req_id LIKE ? OR l.conversation_id LIKE ?)')
+		params.push(like, like, like, like, like, like, like)
 	}
 
 	const whereSql = clauses.length > 0 ? ' WHERE ' + clauses.join(' AND ') : ''
@@ -155,6 +180,21 @@ function markChatLogBad(id, { isBad, badReason = '' }) {
 	return getChatLogById(id)
 }
 
+function parseToolTraceNames(raw) {
+	if (!raw) return { count: 0, names: '' }
+	try {
+		const parsed = JSON.parse(String(raw))
+		if (!Array.isArray(parsed) || parsed.length === 0) return { count: 0, names: '' }
+		const names = parsed
+			.map((item) => String((item && (item.tool || item.label)) || '').trim())
+			.filter(Boolean)
+			.join(', ')
+		return { count: parsed.length, names }
+	} catch {
+		return { count: 0, names: '' }
+	}
+}
+
 function queryAiCallLogsForExport({ kind = '', status = '', model = '', startMs = null, endMs = null } = {}) {
 	const database = getDb()
 	const clauses = []
@@ -194,30 +234,36 @@ function queryAiCallLogsForExport({ kind = '', status = '', model = '', startMs 
 		)
 		.all(...params, MAX_EXPORT_ROWS)
 
-	return rows.map((row) => ({
-		id: Number(row.id),
-		kind: String(row.kind || ''),
-		userId: String(row.user_id || ''),
-		username: String(row.username || (row.user_id ? row.user_id : '游客')),
-		nickname: String(row.nickname || (row.user_id ? row.user_id : '游客')),
-		provider: String(row.provider || ''),
-		requestedModel: String(row.requested_model || ''),
-		model: String(row.model || ''),
-		status: String(row.status || ''),
-		latencyMs: Number(row.latency_ms) || 0,
-		firstTokenMs: Number(row.first_token_ms) || 0,
-		promptTokens: Number(row.prompt_tokens) || 0,
-		completionTokens: Number(row.completion_tokens) || 0,
-		totalTokens: Number(row.total_tokens) || 0,
-		reasoningChars: Number(row.reasoning_chars) || 0,
-		replyChars: Number(row.reply_chars) || 0,
-		ragHits: Number(row.rag_hits) || 0,
-		fallbackUsed: Boolean(row.fallback_used),
-		cacheHit: Boolean(row.cache_hit),
-		summary: String(row.summary || ''),
-		errorMessage: String(row.error_message || ''),
-		createdAt: Number(row.created_at) || 0
-	}))
+	return rows.map((row) => {
+		const traceInfo = parseToolTraceNames(row.tool_trace_json)
+		const storedCount = Number(row.tool_call_count) || 0
+		return {
+			id: Number(row.id),
+			kind: String(row.kind || ''),
+			userId: String(row.user_id || ''),
+			username: String(row.username || (row.user_id ? row.user_id : '游客')),
+			nickname: String(row.nickname || (row.user_id ? row.user_id : '游客')),
+			provider: String(row.provider || ''),
+			requestedModel: String(row.requested_model || ''),
+			model: String(row.model || ''),
+			status: String(row.status || ''),
+			latencyMs: Number(row.latency_ms) || 0,
+			firstTokenMs: Number(row.first_token_ms) || 0,
+			promptTokens: Number(row.prompt_tokens) || 0,
+			completionTokens: Number(row.completion_tokens) || 0,
+			totalTokens: Number(row.total_tokens) || 0,
+			reasoningChars: Number(row.reasoning_chars) || 0,
+			replyChars: Number(row.reply_chars) || 0,
+			ragHits: Number(row.rag_hits) || 0,
+			toolCallCount: storedCount > 0 ? storedCount : traceInfo.count,
+			toolNames: traceInfo.names,
+			fallbackUsed: Boolean(row.fallback_used),
+			cacheHit: Boolean(row.cache_hit),
+			summary: String(row.summary || ''),
+			errorMessage: String(row.error_message || ''),
+			createdAt: Number(row.created_at) || 0
+		}
+	})
 }
 
 module.exports = {

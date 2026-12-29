@@ -68,7 +68,9 @@
 					avatar: 'preset:dolphin'
 				},
 				submitting: false,
-				errors: {}
+				errors: {},
+				// 保存成功后的自动返回定时器；页面销毁时必须清掉，避免回退到别的页面后再次 back()
+				backTimer: null
 			}
 		},
 		computed: {
@@ -100,6 +102,12 @@
 		onShow() {
 			this.settingsStore.applyToDom()
 		},
+		onUnload() {
+			if (this.backTimer) {
+				clearTimeout(this.backTimer)
+				this.backTimer = null
+			}
+		},
 		methods: {
 			validate() {
 				const errors = {}
@@ -127,7 +135,10 @@
 						avatar: this.formData.avatar
 					})
 					toast('已保存', 'success')
-					setTimeout(() => back(), 500)
+					this.backTimer = setTimeout(() => {
+						this.backTimer = null
+						back()
+					}, 500)
 				} catch (e) {
 					this.submitting = false
 					toastError((e && e.message) || '保存失败，请重试')

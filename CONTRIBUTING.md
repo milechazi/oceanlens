@@ -93,6 +93,6 @@ git push -u origin feat/mobile-ui
 ## 五、提交前自检清单
 
 - 改动 `apps/admin/`：`npm run build:admin` 返回 `EXIT=0`
-- 改动 `apps/server/`：`node --check <改动文件>` 且 `npm test`（39+ 项）全绿
+- 改动 `apps/server/`：`node --check <改动文件>` 且 `npm test`（43+ 项）全绿
 - 改动 `apps/client/`：无 `console.log` / `debugger`，网络请求走 `apps/client/utils/request.js`，路由跳转走 `apps/client/config/routes.js`，`apps/client/static/` `< 2.0 MB`
 - 确认 `git status` 不包含 `.env`、数据库 `.db`、密钥或未授权目录改动

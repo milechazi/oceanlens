@@ -33,7 +33,9 @@ export const THEME_TEXTURES = [
 const DEFAULT_SETTINGS = {
 	fontSize: 'md', // 默认舒适标准 (100%)，留白充足不拥挤
 	fontStyle: 'editorial', // 默认博物雅韵多字体排印
-	themeTexture: 'caustics' // 默认深海流光
+	themeTexture: 'caustics', // 默认深海流光
+	soundEnabled: true, // 交互轻音效默认开启，音量克制在 20%–35%
+	hapticEnabled: true // 触感微震动默认开启
 }
 
 const FONT_IDS = FONT_SIZES.map((f) => f.id)
@@ -158,6 +160,8 @@ export const useSettingsStore = defineStore('settings', {
 		fontSize: DEFAULT_SETTINGS.fontSize,
 		fontStyle: DEFAULT_SETTINGS.fontStyle,
 		themeTexture: DEFAULT_SETTINGS.themeTexture,
+		soundEnabled: DEFAULT_SETTINGS.soundEnabled,
+		hapticEnabled: DEFAULT_SETTINGS.hapticEnabled,
 		loaded: false
 	}),
 	getters: {
@@ -195,6 +199,12 @@ export const useSettingsStore = defineStore('settings', {
 				if (saved.themeTexture && TEXTURE_IDS.includes(saved.themeTexture)) {
 					this.themeTexture = saved.themeTexture
 				}
+				if (typeof saved.soundEnabled === 'boolean') {
+					this.soundEnabled = saved.soundEnabled
+				}
+				if (typeof saved.hapticEnabled === 'boolean') {
+					this.hapticEnabled = saved.hapticEnabled
+				}
 			}
 			this.loaded = true
 			this.applyToDom()
@@ -203,7 +213,9 @@ export const useSettingsStore = defineStore('settings', {
 			writeJSON(KEYS.UI_SETTINGS, {
 				fontSize: this.fontSize,
 				fontStyle: this.fontStyle,
-				themeTexture: this.themeTexture
+				themeTexture: this.themeTexture,
+				soundEnabled: this.soundEnabled,
+				hapticEnabled: this.hapticEnabled
 			})
 		},
 		setFontSize(level) {
@@ -223,6 +235,14 @@ export const useSettingsStore = defineStore('settings', {
 			this.themeTexture = texture
 			this.save()
 			this.applyToDom()
+		},
+		setSoundEnabled(enabled) {
+			this.soundEnabled = !!enabled
+			this.save()
+		},
+		setHapticEnabled(enabled) {
+			this.hapticEnabled = !!enabled
+			this.save()
 		},
 		syncSystemBars(texture) {
 			syncSystemBars(texture || this.themeTexture)

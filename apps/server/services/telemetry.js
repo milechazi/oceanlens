@@ -38,10 +38,11 @@ function logAiCall(entry) {
 }
 
 /** 统一写入 HTTP / WebSocket 对话或连通测试的调用记录 */
-function logLlmCall({ kind, userId, requestedModel, customProvider, result, error, aborted, ragHits, summary, startedAt }) {
+function logLlmCall({ kind, userId, requestedModel, customProvider, result, error, aborted, ragHits, toolTrace, summary, startedAt }) {
 	const elapsed = Math.max(0, Date.now() - (Number(startedAt) || Date.now()))
 	const meta = (error && error.telemetry) || {}
 	const defaultProvider = customProvider ? 'custom' : 'primary'
+	const traceList = Array.isArray(toolTrace) ? toolTrace : []
 
 	if (aborted) {
 		return logAiCall({
@@ -56,6 +57,8 @@ function logLlmCall({ kind, userId, requestedModel, customProvider, result, erro
 			reasoningChars: String((result && result.reasoning) || '').length,
 			replyChars: String((result && result.reply) || '').length,
 			ragHits: Number(ragHits) || 0,
+			toolCallCount: traceList.length,
+			toolTrace: traceList,
 			summary: summary || ''
 		})
 	}
@@ -71,6 +74,8 @@ function logLlmCall({ kind, userId, requestedModel, customProvider, result, erro
 			latencyMs: elapsed,
 			ragHits: Number(ragHits) || 0,
 			fallbackUsed: Boolean(meta.fallbackUsed),
+			toolCallCount: traceList.length,
+			toolTrace: traceList,
 			summary: summary || '',
 			errorMessage: safeErrorText(error)
 		})
@@ -94,6 +99,8 @@ function logLlmCall({ kind, userId, requestedModel, customProvider, result, erro
 		replyChars: String((result && result.reply) || '').length,
 		ragHits: Number(ragHits) || 0,
 		fallbackUsed: fallbackUsed,
+		toolCallCount: traceList.length,
+		toolTrace: traceList,
 		summary: summary || ''
 	})
 }

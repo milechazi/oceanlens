@@ -320,6 +320,33 @@ a {
 }
 
 /* ---------- 公共页面结构片段 ---------- */
+.page-fade-enter-active,
+.page-fade-leave-active {
+  transition: opacity 0.18s ease, transform 0.18s ease;
+}
+
+.page-fade-enter-from {
+  opacity: 0;
+  transform: translateY(6px);
+}
+
+.page-fade-leave-to {
+  opacity: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .page-fade-enter-active,
+  .page-fade-leave-active {
+    transition: none;
+  }
+
+  .page-fade-enter-from,
+  .page-fade-leave-to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
 .page-header {
   display: flex;
   align-items: flex-end;
@@ -496,6 +523,49 @@ a {
   font-size: 12px;
   background: #fef3c7;
   border-bottom: 1px solid #fde68a;
+}
+
+/* ---------- 1366px 答辩笔记本窄屏适配 ---------- */
+@media (max-width: 1440px) {
+  .admin-content {
+    padding: 18px 18px 28px;
+  }
+
+  .page-header {
+    gap: 14px;
+    margin-bottom: 14px;
+  }
+
+  .page-header__text h2 {
+    font-size: 20px;
+  }
+
+  .filter-card {
+    padding: 14px 14px 2px;
+    margin-bottom: 14px;
+  }
+
+  .filter-card .el-form--inline .el-form-item {
+    margin-right: 12px;
+  }
+
+  .table-card {
+    padding: 14px;
+  }
+
+  .kpi-grid,
+  .runtime-grid,
+  .panel-grid {
+    gap: 12px;
+  }
+
+  .kpi-card {
+    padding: 14px 16px;
+  }
+
+  .el-table .cell {
+    padding: 0 6px;
+  }
 }
 
 @media (max-width: 1279px) {

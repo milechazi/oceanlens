@@ -11,6 +11,7 @@
 					<text class="hero-time">阅读约 {{ article.minutes }} 分钟</text>
 				</view>
 				<view class="hero-title">{{ article.title }}</view>
+				<view class="hero-sub" v-if="article.subtitle">{{ article.subtitle }}</view>
 				<view class="hero-author">{{ article.author }}</view>
 			</view>
 		</view>
@@ -417,8 +418,21 @@
 		text-shadow: 0 4rpx 18rpx rgba(0, 0, 0, 0.3);
 	}
 
-	.hero-author {
+	.hero-sub {
 		margin-top: 12rpx;
+		font-size: 24rpx;
+		line-height: 1.6;
+		color: rgba(255, 255, 255, 0.86);
+		display: -webkit-box;
+		-webkit-box-orient: vertical;
+		-webkit-line-clamp: 2;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		word-break: break-all;
+	}
+
+	.hero-author {
+		margin-top: 10rpx;
 		font-size: 21rpx;
 		color: rgba(255, 255, 255, 0.72);
 	}
@@ -453,6 +467,12 @@
 		font-size: 26rpx;
 		line-height: 1.8;
 		color: var(--cxk-text-sub, #3b5978);
+		display: -webkit-box;
+		-webkit-box-orient: vertical;
+		-webkit-line-clamp: 3;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		word-break: break-all;
 	}
 
 	.lead-actions {
@@ -472,7 +492,7 @@
 	/* 分节 */
 	.section-card {
 		margin-top: 20rpx;
-		padding: 26rpx;
+		padding: 28rpx;
 		border-radius: 20rpx;
 		background-color: var(--cxk-surface, rgba(255, 255, 255, 0.94));
 		border: 1rpx solid var(--cxk-surface-border, rgba(14, 116, 144, 0.12));
@@ -502,9 +522,9 @@
 
 	.paragraph {
 		font-size: 26rpx;
-		line-height: 1.85;
+		line-height: 1.9;
 		color: var(--cxk-text-sub, #3b5978);
-		margin-bottom: 14rpx;
+		margin-bottom: 18rpx;
 	}
 
 	.paragraph:last-child {
@@ -513,7 +533,7 @@
 
 	/* 章节内联插图 */
 	.section-figure {
-		margin: 6rpx 0 18rpx;
+		margin: 12rpx 0 22rpx;
 		border-radius: 18rpx;
 		overflow: hidden;
 		background-color: var(--cxk-surface-sub, #f0f8fb);
@@ -530,20 +550,20 @@
 	.figure-meta {
 		display: flex;
 		flex-direction: column;
-		gap: 4rpx;
-		padding: 12rpx 16rpx;
+		gap: 6rpx;
+		padding: 14rpx 18rpx 16rpx;
 	}
 
 	.figure-caption {
 		font-size: 21rpx;
 		font-weight: 600;
-		line-height: 1.5;
+		line-height: 1.6;
 		color: var(--cxk-text-main, #0f2942);
 	}
 
 	.figure-credit {
 		font-size: 18rpx;
-		line-height: 1.5;
+		line-height: 1.55;
 		color: var(--cxk-text-muted, #647d96);
 	}
 

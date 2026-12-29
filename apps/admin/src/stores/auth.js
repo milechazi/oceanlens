@@ -9,7 +9,7 @@ import { ADMIN_KEY, TOKEN_KEY } from '../utils/request'
 
 function readAdmin() {
   try {
-    const raw = localStorage.getItem(ADMIN_KEY)
+    const raw = sessionStorage.getItem(ADMIN_KEY)
     return raw ? JSON.parse(raw) : null
   } catch {
     return null
@@ -18,15 +18,15 @@ function readAdmin() {
 
 function persistAdmin(admin) {
   if (admin) {
-    localStorage.setItem(ADMIN_KEY, JSON.stringify(admin))
+    sessionStorage.setItem(ADMIN_KEY, JSON.stringify(admin))
   } else {
-    localStorage.removeItem(ADMIN_KEY)
+    sessionStorage.removeItem(ADMIN_KEY)
   }
 }
 
 export const useAuthStore = defineStore('auth', {
   state: () => ({
-    token: localStorage.getItem(TOKEN_KEY) || '',
+    token: sessionStorage.getItem(TOKEN_KEY) || '',
     admin: readAdmin(),
     initialized: false
   }),
@@ -39,7 +39,7 @@ export const useAuthStore = defineStore('auth', {
       this.token = data.token
       this.admin = data.admin || null
       this.initialized = true
-      localStorage.setItem(TOKEN_KEY, data.token)
+      sessionStorage.setItem(TOKEN_KEY, data.token)
       persistAdmin(this.admin)
       return data
     },
@@ -57,6 +57,9 @@ export const useAuthStore = defineStore('auth', {
       this.token = ''
       this.admin = null
       this.initialized = false
+      sessionStorage.removeItem(TOKEN_KEY)
+      sessionStorage.removeItem(ADMIN_KEY)
+      // 清理旧版本遗留在 localStorage 中的凭据
       localStorage.removeItem(TOKEN_KEY)
       localStorage.removeItem(ADMIN_KEY)
     },

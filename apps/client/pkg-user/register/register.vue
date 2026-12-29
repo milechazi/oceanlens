@@ -49,7 +49,7 @@
 				<text class="agree-text">与</text>
 				<text class="agree-link" @click.stop="goPrivacy">《隐私政策》</text>
 			</view>
-			<view class="agree-error" v-if="errors.agree">{{ errors.agree }}</view>
+			<view class="agree-error error-shake" v-if="errors.agree">{{ errors.agree }}</view>
 
 			<view class="submit-btn" :class="{ 'is-loading': submitting }" @click="handleRegister">
 				<text class="submit-text">{{ submitting ? '注册中…' : '注 册' }}</text>
@@ -70,9 +70,10 @@
 	import { ROUTES } from '@/config/routes.js'
 	import { useUserStore } from '@/stores/user.js'
 	import { useSettingsStore } from '@/stores/settings.js'
-	import { go, redirect, back } from '@/utils/router.js'
+	import { go, redirect, back, safeInternalRedirect } from '@/utils/router.js'
 	import { isUsername, isPassword, hasLetterAndDigit, isNickname, passwordStrength } from '@/utils/validate.js'
 	import { toast, toastError } from '@/utils/toast.js'
+	import { playFeedback } from '@/utils/sound.js'
 
 	export default {
 		setup() {
@@ -104,11 +105,13 @@
 		onLoad(options) {
 			const query = options || {}
 			if (query.redirect) {
+				let target = ''
 				try {
-					this.redirect = decodeURIComponent(query.redirect)
+					target = decodeURIComponent(query.redirect)
 				} catch (e) {
-					this.redirect = ''
+					target = query.redirect
 				}
+				this.redirect = safeInternalRedirect(target)
 			}
 			if (query.inviteCode) {
 				try {
@@ -190,6 +193,7 @@
 			async handleRegister() {
 				if (this.submitting) return
 				if (!this.validate()) {
+					playFeedback('error', { haptic: true })
 					toastError(Object.values(this.errors)[0])
 					return
 				}
@@ -218,6 +222,7 @@
 					}, 600)
 				} catch (e) {
 					this.submitting = false
+					playFeedback('error', { haptic: true })
 					const msg = (e && e.message) || ''
 					if (e && e.code === 1002) {
 						this.errors = { username: '该账号已被注册' }

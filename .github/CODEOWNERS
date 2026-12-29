@@ -1,0 +1,14 @@
+# 观海识物 OceanLens 目录所有权与自动评审指派
+# 任何目录的 PR 均默认抄送组长（@milechazi）进行合流把关
+
+* @milechazi
+
+/apps/client/ @ywq-zyy @milechazi
+/apps/admin/ @lin12928 @milechazi
+/apps/server/services/agent/ @lllxzzz @milechazi
+/apps/server/tests/ @lllxzzz @milechazi
+/docs/ @lllxzzz @milechazi
+/apps/server/ @milechazi
+/packages/contracts/ @milechazi
+/db/ @milechazi
+/.github/ @milechazi
