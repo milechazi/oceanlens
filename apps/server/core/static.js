@@ -20,13 +20,18 @@ const MIME_TYPES = {
 	'.ico': 'image/x-icon',
 	'.woff': 'font/woff',
 	'.woff2': 'font/woff2',
-	'.ttf': 'font/ttf'
+	'.ttf': 'font/ttf',
+	// 物种三维模型（glTF 二进制包）
+	'.glb': 'model/gltf-binary'
 }
 
 const MEDIA_PREFIX = '/media/'
 const MEDIA_NAME_RE = /^[A-Za-z0-9._-]+$/
 const MEDIA_CACHE = 'public, max-age=604800, immutable'
 const MEDIA_MAX_DEPTH = 2
+// 三维模型资源前缀与层级：/model-assets/species/3/v1/model.glb 共 4 段
+const MODEL_ASSET_PREFIX = '/model-assets/'
+const MODEL_ASSET_MAX_DEPTH = 4
 const COMPRESSIBLE_EXTS = new Set(['.html', '.js', '.mjs', '.css', '.svg', '.json'])
 const GZIP_MIN_SIZE = 1024
 
@@ -85,6 +90,20 @@ function send404(res) {
 	sendPlain(res, 404, 'Not Found')
 }
 
+/** 只读资源（/model-assets/）不接受写方法 */
+function send405(res) {
+	if (res.writableEnded) return
+	const text = 'Method Not Allowed'
+	res.writeHead(405, {
+		'Content-Type': 'text/plain; charset=utf-8',
+		'Content-Length': Buffer.byteLength(text),
+		'Allow': 'GET, HEAD',
+		'Cache-Control': 'no-cache',
+		'X-Content-Type-Options': 'nosniff'
+	})
+	res.end(text)
+}
+
 function send416(res, size, contentType) {
 	if (res.writableEnded) return
 	res.writeHead(416, {
@@ -107,25 +126,35 @@ function isMediaRequest(req, pathname) {
 }
 
 /**
- * 把 /media/ 后面的路径拆成 1–2 段（如 1-1.jpg、videos/1.mp4）。
+ * 把 prefix 后面的路径拆成 1–maxDepth 段（如 1-1.jpg、videos/1.mp4、species/3/v1/model.glb）。
  * 每段只允许安全字符，禁止 . / .. 与任何 ".." 子串。
  */
-function parseMediaRelative(pathname) {
+function parseSafeRelative(pathname, prefix, maxDepth) {
 	let decoded
 	try {
-		decoded = decodeURIComponent(pathname.slice(MEDIA_PREFIX.length))
+		decoded = decodeURIComponent(pathname.slice(prefix.length))
 	} catch (error) {
 		return null
 	}
 	if (!decoded) return null
 
 	const parts = decoded.split('/')
-	if (parts.length < 1 || parts.length > MEDIA_MAX_DEPTH) return null
+	if (parts.length < 1 || parts.length > maxDepth) return null
 	for (const part of parts) {
 		if (!part || !MEDIA_NAME_RE.test(part) || part === '.' || part === '..') return null
 		if (part.indexOf('..') >= 0) return null
 	}
 	return parts.join('/')
+}
+
+/** /media/ 后的相对路径：扁平图片 + videos/ 一层子目录 */
+function parseMediaRelative(pathname) {
+	return parseSafeRelative(pathname, MEDIA_PREFIX, MEDIA_MAX_DEPTH)
+}
+
+/** /model-assets/ 后的相对路径：species/<id>/<version>/<file> */
+function parseModelAssetRelative(pathname) {
+	return parseSafeRelative(pathname, MODEL_ASSET_PREFIX, MODEL_ASSET_MAX_DEPTH)
 }
 
 /** 解析 Range: bytes=start-end / bytes=start- / bytes=-suffix，返回 null 表示忽略。 */
@@ -155,18 +184,11 @@ function parseRangeHeader(header, size) {
 }
 
 /**
- * 托管 ${SEED_DIR}/media 下的图片与视频。
- * 允许 /media/<filename> 与 /media/videos/<filename>；文件名白名单 + resolve 后前缀校验防穿越。
- * 视频支持 HTTP 206 Partial Content（Range: bytes=start-end），供 <video> 拖动与边下边播。
+ * 托管 root 下一个已通过路径白名单校验的相对路径：resolve 后再做前缀校验兜底防穿越。
+ * 统一给出 ETag/304 协商缓存、HEAD 与 Range 206（大二进制可边下边读/边播）。
+ * cacheControl 默认按媒体资源长缓存，页面类资源需要传 no-cache，否则改版后 web-view 还是旧页。
  */
-async function serveMedia(req, res, pathname) {
-	const relative = parseMediaRelative(pathname)
-	if (!relative) {
-		send404(res)
-		return
-	}
-
-	const root = path.join(config.SEED_DIR, 'media')
+async function serveFromRoot(req, res, root, relative, cacheControl = MEDIA_CACHE) {
 	const target = path.resolve(root, relative)
 	if (!target.startsWith(root + path.sep)) {
 		send404(res)
@@ -185,7 +207,7 @@ async function serveMedia(req, res, pathname) {
 	const common = {
 		'Content-Type': contentType,
 		'Accept-Ranges': 'bytes',
-		'Cache-Control': MEDIA_CACHE,
+		'Cache-Control': cacheControl,
 		'Access-Control-Allow-Origin': '*',
 		'X-Content-Type-Options': 'nosniff',
 		ETag: etag
@@ -195,7 +217,7 @@ async function serveMedia(req, res, pathname) {
 	if (matchesEtag(req, etag)) {
 		res.writeHead(304, {
 			ETag: etag,
-			'Cache-Control': MEDIA_CACHE,
+			'Cache-Control': cacheControl,
 			'Access-Control-Allow-Origin': '*'
 		})
 		res.end()
@@ -242,6 +264,38 @@ async function serveMedia(req, res, pathname) {
 		stream.on('end', resolve)
 		stream.pipe(res)
 	})
+}
+
+/**
+ * 托管 ${SEED_DIR}/media 下的图片与视频。
+ * 允许 /media/<filename> 与 /media/videos/<filename>；文件名白名单 + resolve 后前缀校验防穿越。
+ * 视频支持 HTTP 206 Partial Content（Range: bytes=start-end），供 <video> 拖动与边下边播。
+ */
+async function serveMedia(req, res, pathname) {
+	const relative = parseMediaRelative(pathname)
+	if (!relative) {
+		send404(res)
+		return
+	}
+	await serveFromRoot(req, res, path.join(config.SEED_DIR, 'media'), relative)
+}
+
+/* ==================== 物种三维模型资源 /model-assets ==================== */
+
+/**
+ * 托管 ${MODEL_ASSET_DIR} 下的物种三维模型样片（glb / 预览图 / metadata）与独立查看器页
+ * （viewer/viewer.html + viewer/vendor/*）。只读、公开、不需要登录：同一份资源既要给 H5 页面取，
+ * 也要给真机 App 的 web-view 打开、给 App 下载。
+ * 查看器页是 HTML，不走长缓存：改版后 web-view 必须能立刻拿到新页，否则用户卡在旧版本。
+ */
+async function serveModelAsset(req, res, pathname) {
+	const relative = parseModelAssetRelative(pathname)
+	if (!relative) {
+		send404(res)
+		return
+	}
+	const cacheControl = path.extname(relative).toLowerCase() === '.html' ? 'no-cache' : MEDIA_CACHE
+	await serveFromRoot(req, res, config.MODEL_ASSET_DIR, relative, cacheControl)
 }
 
 /* ==================== H5 构建产物 ==================== */
@@ -433,6 +487,19 @@ async function serveAdmin(req, res, pathname) {
  */
 function handle(req, res) {
 	const pathname = String(req.url || '/').split('?')[0]
+
+	// /model-assets/ 是物种三维模型等只读公开资源，与 PUBLIC_DIR 无关，永远优先处理
+	if (pathname.indexOf(MODEL_ASSET_PREFIX) === 0) {
+		if (req.method !== 'GET' && req.method !== 'HEAD') {
+			send405(res)
+			return true
+		}
+		serveModelAsset(req, res, pathname).catch((error) => {
+			console.error('[static]', error)
+			if (!res.writableEnded) sendPlain(res, 500, 'Internal Server Error')
+		})
+		return true
+	}
 
 	// /media/ 与 PUBLIC_DIR 无关，永远优先处理
 	if (isMediaRequest(req, pathname)) {

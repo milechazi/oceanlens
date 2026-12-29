@@ -1,0 +1,478 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+  <title>三维物种模型</title>
+  <!-- 空 data 图标：省掉浏览器对 /favicon.ico 的那次多余请求 -->
+  <link rel="icon" href="data:,">
+  <!--
+    独立的三维查看器页，由 App 的 web-view 直接打开（/model-assets/viewer/viewer.html）。
+    资源三件套（模型 / 预览图 / 登记信息）全部通过查询参数传入，缺省用物种 3 的 v1 地址：
+    页面自身不写死任何域名或 IP，所有地址都相对当前 origin 解析，也不联网请求别家资源。
+    three 走 importmap 映射到本目录的 vendor 文件，不引 CDN、不用打包器。
+  -->
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "./vendor/three.module.js"
+      }
+    }
+  </script>
+  <style>
+    :root { color-scheme: dark; font-family: -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif; }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    /* web-view 里页面不能跟着滚或回弹：固定定位 + 关掉滚动与触摸默认动画 */
+    html, body {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      margin: 0;
+      overflow: hidden;
+      overscroll-behavior: none;
+      touch-action: none;
+      -webkit-user-select: none;
+      user-select: none;
+      -webkit-tap-highlight-color: transparent;
+      background: #031521;
+    }
+    body {
+      color: #edfaff;
+      background: linear-gradient(160deg,#0c526d 0%,#06354b 42%,#020d18 100%);
+    }
+    .viewer {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background:
+        radial-gradient(circle at 50% 28%,rgba(62,190,215,.34),transparent 38%),
+        linear-gradient(160deg,#0c526d 0%,#06354b 42%,#020d18 100%);
+    }
+    /* 海水光纹：纯装饰，不拦事件 */
+    .viewer::after {
+      content: "";
+      position: absolute;
+      inset: 45% -20% -30%;
+      pointer-events: none;
+      opacity: .2;
+      background: repeating-linear-gradient(168deg,transparent 0 26px,rgba(170,241,255,.22) 27px 28px,transparent 29px 54px);
+      transform: rotate(-5deg);
+    }
+    #canvas {
+      position: absolute;
+      inset: 0;
+      display: block;
+      width: 100%;
+      height: 100%;
+      touch-action: none;
+    }
+    .topbar {
+      position: absolute;
+      z-index: 2;
+      inset: 0 0 auto;
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 12px;
+      padding: 18px 18px 0;
+      pointer-events: none;
+    }
+    .eyebrow { margin: 0 0 5px; color: #93e8f8; font-size: 11px; letter-spacing: .16em; text-transform: uppercase; }
+    h1 { margin: 0; font-size: 21px; line-height: 1.2; font-weight: 700; text-shadow: 0 2px 12px #02111c; }
+    .fallback {
+      position: absolute;
+      z-index: 1;
+      inset: 66px 0 152px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      padding: 20px 24px;
+      text-align: center;
+    }
+    .fallback img {
+      max-width: 100%;
+      max-height: 100%;
+      min-height: 0;
+      border-radius: 18px;
+      object-fit: contain;
+      box-shadow: 0 12px 32px rgba(0,0,0,.3);
+    }
+    .fallback-text { margin: 0; max-width: 30ch; color: #ffd9d9; font-size: 13px; line-height: 1.5; }
+    .status-card {
+      position: absolute;
+      z-index: 2;
+      left: 16px;
+      right: 16px;
+      bottom: 74px;
+      padding: 12px 14px;
+      border: 1px solid rgba(182,240,248,.22);
+      border-radius: 14px;
+      background: rgba(2,16,27,.64);
+      box-shadow: 0 12px 28px rgba(0,0,0,.2);
+      backdrop-filter: blur(10px);
+    }
+    .status { display: flex; justify-content: space-between; gap: 12px; font-size: 13px; }
+    .status-text { color: #e9fbff; }
+    .progress { height: 4px; margin-top: 9px; overflow: hidden; border-radius: 99px; background: rgba(197,244,250,.18); }
+    .progress > i { display: block; width: 0; height: 100%; border-radius: inherit; background: linear-gradient(90deg,#5ee9f2,#8fffc7); transition: width .15s ease; }
+    /* 拿不到 Content-Length 时不编百分比，走不确定动画 */
+    .progress.indeterminate > i { width: 34%; animation: slide 1.1s ease-in-out infinite; }
+    @keyframes slide { 0% { transform: translateX(-100%); } 100% { transform: translateX(320%); } }
+    .hint { margin: 7px 0 0; color: #9cc2cf; font-size: 11px; line-height: 1.4; }
+    .actions { position: absolute; z-index: 3; left: 16px; right: 16px; bottom: 16px; display: flex; gap: 10px; }
+    button {
+      flex: 1;
+      min-height: 44px;
+      border: 1px solid rgba(175,240,249,.3);
+      border-radius: 12px;
+      color: #ddfbff;
+      background: rgba(5,32,48,.72);
+      font: inherit;
+      font-size: 13px;
+      cursor: pointer;
+      touch-action: manipulation;
+    }
+    button.primary { border-color: transparent; color: #03202c; background: linear-gradient(135deg,#79eff2,#93ffc9); font-weight: 700; }
+    /* 横屏/矮视口：把底部面板压扁，别把居中显示的模型整块盖住 */
+    @media (max-height: 560px) {
+      .topbar { padding: 12px 16px 0; }
+      h1 { font-size: 17px; }
+      .eyebrow { margin-bottom: 2px; }
+      .status-card { bottom: 64px; padding: 8px 12px; }
+      .hint { display: none; }
+      button { min-height: 38px; }
+      .actions { bottom: 12px; }
+      .fallback { inset: 52px 0 126px; }
+    }
+    .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
+  </style>
+</head>
+<body>
+  <main class="viewer" aria-live="polite">
+    <canvas id="canvas" aria-label="可旋转的三维物种模型"></canvas>
+    <header class="topbar">
+      <div>
+        <p class="eyebrow">OceanLens · Species Viewer</p>
+        <h1 id="title">三维物种模型</h1>
+      </div>
+    </header>
+    <div class="fallback" id="fallback" hidden>
+      <img id="preview" alt="三维模型预览图">
+      <p class="fallback-text" id="fallbackText"></p>
+    </div>
+    <section class="status-card" id="statusCard">
+      <div class="status">
+        <span class="status-text" id="status">准备加载模型…</span>
+        <span id="percent" hidden>0%</span>
+      </div>
+      <div class="progress" id="progressBar"><i id="progress"></i></div>
+      <p class="hint" id="hint">单指旋转，双指缩放。</p>
+    </section>
+    <nav class="actions">
+      <button id="retry" type="button" hidden>重试</button>
+      <button id="reset" class="primary" type="button" hidden>一键复位</button>
+    </nav>
+    <span class="sr-only" id="announce"></span>
+  </main>
+  <script type="module">
+    import * as THREE from 'three'
+    import { GLTFLoader } from './vendor/GLTFLoader.js'
+    import { OrbitControls } from './vendor/OrbitControls.js'
+
+    /** 5 秒还没把模型放进场景就按失败处理，转为预览图回退，不让 web-view 无限转圈 */
+    const LOAD_TIMEOUT_MS = 5000
+    /** 模型按包围球适配视口时留的余量，横竖屏都不裁切 */
+    const FIT_MARGIN = 1.22
+
+    const query = new URLSearchParams(location.search)
+    const modelUrl = query.get('model') || '/model-assets/species/3/v1/model.glb'
+    const previewUrl = query.get('preview') || '/model-assets/species/3/v1/preview.png'
+    const nameParam = query.get('name') || ''
+
+    const el = {
+      canvas: document.querySelector('#canvas'),
+      title: document.querySelector('#title'),
+      fallback: document.querySelector('#fallback'),
+      preview: document.querySelector('#preview'),
+      fallbackText: document.querySelector('#fallbackText'),
+      status: document.querySelector('#status'),
+      percent: document.querySelector('#percent'),
+      progressBar: document.querySelector('#progressBar'),
+      progress: document.querySelector('#progress'),
+      hint: document.querySelector('#hint'),
+      statusCard: document.querySelector('#statusCard'),
+      retry: document.querySelector('#retry'),
+      reset: document.querySelector('#reset'),
+      announce: document.querySelector('#announce')
+    }
+
+    /** 拿不到总字节数时不编百分比，退回不确定进度条 */
+    el.preview.src = previewUrl
+    if (nameParam) el.title.textContent = nameParam
+
+    let renderer = null
+    let scene = null
+    let camera = null
+    let controls = null
+    let pivot = null
+    let modelRoot = null
+    let boundsRadius = 1
+    let loadTimer = 0
+    let loadSeq = 0
+    let rafId = 0
+    let needsRender = true
+    let userMoved = false
+
+    /* ---------------------- 状态文案与失败回退 ---------------------- */
+
+    function setStatus(text, value) {
+      el.status.textContent = text
+      el.announce.textContent = text
+      if (value === null || value === undefined) {
+        el.progressBar.classList.add('indeterminate')
+        el.percent.hidden = true
+      } else {
+        const safe = Math.max(0, Math.min(100, Number(value) || 0))
+        el.progressBar.classList.remove('indeterminate')
+        el.progress.style.width = safe + '%'
+        el.percent.hidden = false
+        el.percent.textContent = Math.round(safe) + '%'
+      }
+    }
+
+    /** 失败态：藏掉 canvas，换成真实预览图 + 错误文案，重试按钮留给人点 */
+    function showFallback(message) {
+      // 失败即终态：停掉 5 秒兜底计时器，免得它到点把「读取失败」的文案改写成「超时」
+      clearTimeout(loadTimer)
+      stopLoop()
+      el.fallback.hidden = false
+      el.canvas.style.visibility = 'hidden'
+      el.fallbackText.textContent = message
+      el.statusCard.hidden = false
+      el.reset.hidden = true
+      el.retry.hidden = false
+      setStatus('暂时无法显示三维模型', null)
+      el.hint.textContent = '已回退到模型预览图，可点「重试」重新加载。'
+    }
+
+    function showStage() {
+      el.fallback.hidden = true
+      el.canvas.style.visibility = 'visible'
+      el.statusCard.hidden = false
+      el.reset.hidden = true
+      el.retry.hidden = true
+      needsRender = true
+    }
+
+    /* ---------------------- 场景与机位 ---------------------- */
+
+    function disposeModel() {
+      if (!modelRoot || !pivot) return
+      pivot.remove(modelRoot)
+      modelRoot.traverse((node) => {
+        if (!node.isMesh) return
+        node.geometry?.dispose()
+        const materials = Array.isArray(node.material) ? node.material : [node.material]
+        materials.forEach((material) => {
+          // 贴图不回收会在反复重试时攒显存
+          Object.values(material || {}).forEach((value) => { if (value?.isTexture) value.dispose() })
+          material?.dispose?.()
+        })
+      })
+      modelRoot = null
+    }
+
+    /** 竖屏时水平视角比垂直视角窄，取两者较小的半角算距离，横竖屏都不会被裁切 */
+    function fitDistance(radius) {
+      const vFov = camera.fov * Math.PI / 180
+      const aspect = camera.aspect > 0 ? camera.aspect : 1
+      const hFov = 2 * Math.atan(Math.tan(vFov / 2) * aspect)
+      const fitFov = Math.min(vFov, hFov)
+      return (radius * FIT_MARGIN) / Math.sin(fitFov / 2)
+    }
+
+    const VIEW_DIRECTION = new THREE.Vector3(0.85, 0.42, 1).normalize()
+
+    /** 初始机位：模型包围盒居中 + 按包围球缩放适配，斜 45° 侧上方看 */
+    function frameModel(root) {
+      const box = new THREE.Box3().setFromObject(root)
+      const center = box.getCenter(new THREE.Vector3())
+      const sphere = box.getBoundingSphere(new THREE.Sphere())
+      boundsRadius = Math.max(sphere.radius, 1e-4)
+      // 把模型自己挪到原点，之后旋转都绕模型中心转
+      root.position.sub(center)
+
+      const distance = fitDistance(boundsRadius)
+      camera.near = Math.max(boundsRadius / 100, 0.001)
+      camera.far = distance + boundsRadius * 40
+      camera.updateProjectionMatrix()
+      controls.minDistance = boundsRadius * 0.6
+      controls.maxDistance = boundsRadius * 8
+      resetView()
+    }
+
+    /** 一键复位：回到按当前视口算出的初始机位 */
+    function resetView() {
+      if (!camera || !controls) return
+      const distance = fitDistance(boundsRadius)
+      camera.position.copy(VIEW_DIRECTION).multiplyScalar(distance)
+      controls.target.set(0, 0, 0)
+      camera.lookAt(controls.target)
+      userMoved = false
+      controls.update()
+      needsRender = true
+    }
+
+    function resize() {
+      if (!renderer || !camera) return
+      const width = Math.max(el.canvas.clientWidth, 1)
+      const height = Math.max(el.canvas.clientHeight, 1)
+      camera.aspect = width / height
+      camera.updateProjectionMatrix()
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
+      renderer.setSize(width, height, false)
+      // 转屏后只有用户没动过视角才自动重新适配，避免把人家刚转好的角度掰回去
+      if (!userMoved) resetView()
+      needsRender = true
+    }
+
+    function initScene() {
+      scene = new THREE.Scene()
+      camera = new THREE.PerspectiveCamera(38, 1, 0.001, 1000)
+      renderer = new THREE.WebGLRenderer({ canvas: el.canvas, antialias: true, alpha: true, powerPreference: 'high-performance' })
+      renderer.setClearAlpha(0)
+      renderer.outputColorSpace = THREE.SRGBColorSpace
+      renderer.toneMapping = THREE.ACESFilmicToneMapping
+      renderer.toneMappingExposure = 1.12
+
+      // 一盏主光 + 一盏补光 + 半球环境光，深色海水下也能看清体积
+      const hemi = new THREE.HemisphereLight(0xbaf7ff, 0x062235, 2.1)
+      scene.add(hemi)
+      const keyLight = new THREE.DirectionalLight(0xffffff, 3.2)
+      keyLight.position.set(4, 7, 5)
+      scene.add(keyLight)
+      const fillLight = new THREE.DirectionalLight(0x60d8ff, 1.8)
+      fillLight.position.set(-5, 2, -3)
+      scene.add(fillLight)
+
+      pivot = new THREE.Group()
+      scene.add(pivot)
+
+      controls = new OrbitControls(camera, el.canvas)
+      controls.enableDamping = true
+      controls.dampingFactor = 0.08
+      controls.enablePan = false
+      controls.rotateSpeed = 0.65
+      controls.zoomSpeed = 0.8
+      controls.touches.ONE = THREE.TOUCH.ROTATE
+      controls.touches.TWO = THREE.TOUCH.DOLLY_PAN
+      // 用户动过视角后 resize 就不再自动回位
+      controls.addEventListener('start', () => { userMoved = true })
+      // 手势处理里 OrbitControls 已自行 update()，tick 拿不到变化，靠 change 事件补标记
+      controls.addEventListener('change', () => { needsRender = true })
+
+      window.addEventListener('resize', resize, { passive: true })
+      window.addEventListener('orientationchange', resize, { passive: true })
+      resize()
+    }
+
+    /* ---------------------- 渲染循环（页面不可见就停） ---------------------- */
+
+    function tick() {
+      rafId = requestAnimationFrame(tick)
+      const changed = controls.update()
+      if (!changed && !needsRender) return
+      needsRender = false
+      renderer.render(scene, camera)
+    }
+
+    function startLoop() {
+      if (rafId || !renderer) return
+      needsRender = true
+      rafId = requestAnimationFrame(tick)
+    }
+
+    function stopLoop() {
+      if (!rafId) return
+      cancelAnimationFrame(rafId)
+      rafId = 0
+    }
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        stopLoop()
+        return
+      }
+      // 回到前台：模型在场景里才恢复渲染，回退态不空转
+      if (modelRoot) startLoop()
+    })
+
+    /* ---------------------- 模型加载 ---------------------- */
+
+    function loadModel() {
+      if (!renderer) return
+      clearTimeout(loadTimer)
+      disposeModel()
+      // 超时或重试后，旧请求的回调按序号作废
+      const seq = ++loadSeq
+      showStage()
+      startLoop()
+      el.hint.textContent = '正在读取模型文件，请稍候。'
+      setStatus('正在加载三维模型…', 0)
+
+      // 5 秒兜底：到点还没出模型就当失败，不骗人也不空转
+      loadTimer = setTimeout(() => {
+        if (modelRoot) return
+        loadSeq += 1
+        showFallback('模型加载超时：5 秒内没有完成。')
+      }, LOAD_TIMEOUT_MS)
+
+      const loader = new GLTFLoader()
+      loader.load(modelUrl, (gltf) => {
+        if (seq !== loadSeq) return
+        if (!gltf || !gltf.scene) {
+          showFallback('模型文件内容无法解析。')
+          return
+        }
+        clearTimeout(loadTimer)
+        modelRoot = gltf.scene
+        pivot.add(modelRoot)
+        frameModel(modelRoot)
+        setStatus('模型加载完成', 100)
+        // 加载完收起状态卡，画面只留模型和复位按钮
+        el.statusCard.hidden = true
+        el.reset.hidden = false
+        startLoop()
+      }, (event) => {
+        if (seq !== loadSeq) return
+        // 服务端给了 Content-Length 才有 total，没给就走不确定进度条
+        if (event && event.lengthComputable && event.total > 0) {
+          setStatus('正在加载三维模型…', event.loaded / event.total * 100)
+        } else {
+          setStatus('正在加载三维模型…', null)
+        }
+      }, (error) => {
+        if (seq !== loadSeq) return
+        console.error('[viewer] GLB load failed', error)
+        showFallback('模型文件读取失败，可能是地址不可用或文件损坏。')
+      })
+    }
+
+    try {
+      initScene()
+      el.retry.addEventListener('click', loadModel)
+      el.reset.addEventListener('click', resetView)
+      loadModel()
+    } catch (error) {
+      console.error('[viewer] init failed', error)
+      showFallback('当前设备不支持三维渲染，可查看预览图。')
+      el.retry.addEventListener('click', () => location.reload())
+    }
+  </script>
+</body>
+</html>

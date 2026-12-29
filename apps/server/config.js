@@ -84,6 +84,10 @@ module.exports = {
 		: (fs.existsSync(path.resolve(ROOT, '..', '..', 'data', 'species.json'))
 			? path.resolve(ROOT, '..', '..', 'data')
 			: path.join(ROOT, 'seed')),
+	// 物种三维模型等静态资源目录：默认读 Monorepo 顶层 assets/model-assets（不进 client/static，避免撞 2 MiB 红线）
+	MODEL_ASSET_DIR: process.env.MODEL_ASSET_DIR
+		? path.resolve(ROOT, process.env.MODEL_ASSET_DIR)
+		: path.resolve(ROOT, '..', '..', 'assets', 'model-assets'),
 	BAIDU_API_KEY: String(process.env.BAIDU_API_KEY || '').trim(),
 	BAIDU_SECRET_KEY: String(process.env.BAIDU_SECRET_KEY || '').trim(),
 	LLM_BASE_URL: String(process.env.LLM_BASE_URL || 'https://opencode.ai/inference/go/v1')
