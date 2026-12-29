@@ -362,3 +362,33 @@ test('C17 共享记录损坏时退出 2，不写坏 manifest 与状态文件', (
 	assert.equal(readFloor(dir), 300)
 	assert.equal(existsSync(lockPathOf(gitDir)), false, '失败也要释放锁')
 })
+
+test('C18 h5 构建不被版本号误拦：check --warn-only 在 manifest 低于共享记录时退出 0 且只告警', (t) => {
+	const gitDir = makeGitDir(t)
+	mkdirSync(join(gitDir, 'oceanlens'), { recursive: true })
+	// 别的 worktree 已 prepare 到 316，本树的 manifest 还停在 310（h5 不消耗版本码，也不该被拦）
+	writeFileSync(join(gitDir, 'oceanlens', 'app-version.json'), JSON.stringify({
+		schema: 1,
+		highestPreparedCode: 316,
+		history: [{ code: 316, at: '2026-12-29T00:00:00.000Z', name: '3.1.0', worktree: 'elsewhere', branch: 'beta' }],
+	}))
+	const dir = makeClientDir(t, manifestFixture('3.1.0', '310'), { committedFloor: 300 })
+	const env = sharedEnv(gitDir)
+	const before = [readFileSync(join(dir, 'manifest.json'), 'utf8'), readFileSync(join(dir, 'version-state.json'), 'utf8')]
+
+	// 不加 --warn-only 时仍然硬拦（Android 包用）
+	const strict = run(['check', '--root', dir], env)
+	assert.equal(strict.code, 1, 'check 默认仍必须拦住 Android 版本码偏低')
+
+	const soft = run(['check', '--warn-only', '--root', dir], env)
+	assert.equal(soft.code, 0, 'h5 的告警模式不得阻断构建：' + soft.stderr)
+	assert.match(soft.stderr, /低于已知最高已准备码 316/)
+	assert.doesNotMatch(soft.stdout, /check 通过/, '告警不等于通过')
+	assert.deepEqual([readFileSync(join(dir, 'manifest.json'), 'utf8'), readFileSync(join(dir, 'version-state.json'), 'utf8')], before, '--warn-only 不得改写文件')
+
+	// 也不得偷偷消耗版本码
+	assert.equal(listRecord(gitDir).highestPreparedCode, 316)
+	// h5 构建脚本给 h5 传的就是 --warn-only：源码级断言，避免以后被改回硬 check
+	const ps1 = readFileSync(join(repoRoot, 'scripts', 'build-client.ps1'), 'utf8')
+	assert.match(ps1, /@\('check', '--warn-only', '--root', \$Root\)/, 'build-client.ps1 的 h5 分支必须走 check --warn-only')
+})
