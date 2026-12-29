@@ -5,7 +5,7 @@
 export const APP_INFO = {
 	name: '观海识物',
 	slogan: '潮间带至深海 · AI 生态图鉴',
-	version: '3.0.0',
+	version: '3.1.0',
 	author: '观海识物项目组',
 	studentId: ''
 }
