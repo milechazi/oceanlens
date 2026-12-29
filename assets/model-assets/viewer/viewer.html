@@ -373,6 +373,8 @@
       controls.touches.TWO = THREE.TOUCH.DOLLY_PAN
       // 用户动过视角后 resize 就不再自动回位
       controls.addEventListener('start', () => { userMoved = true })
+      // 手势处理里 OrbitControls 已自行 update()，tick 拿不到变化，靠 change 事件补标记
+      controls.addEventListener('change', () => { needsRender = true })
 
       window.addEventListener('resize', resize, { passive: true })
       window.addEventListener('orientationchange', resize, { passive: true })
