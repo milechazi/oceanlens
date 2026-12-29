@@ -7,7 +7,9 @@ const coreTables = [
 	'schema_migrations', 'admins', 'users', 'species_groups', 'species', 'favorites',
 	'recognitions', 'feedbacks', 'invite_codes', 'ai_call_logs', 'coastal_spots',
 	'spot_guides', 'spot_favorites', 'checkins', 'articles', 'ai_chat_logs',
-	'privacy_counts', 'privacy_ai_totals'
+	'privacy_counts', 'privacy_ai_totals', 'user_groups', 'user_group_members', 'user_tags',
+	'user_tag_members', 'user_policy_overrides', 'user_account_controls', 'admin_audit_logs',
+	'account_operation_jobs'
 ]
 
 function resolveDatabasePath(explicitPath) {

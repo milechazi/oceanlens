@@ -659,6 +659,23 @@ function listUsersAdmin(options = {}) {
 	}
 }
 
+function getUserDetailAdmin(id) {
+	const row = getDb().prepare(`
+		SELECT u.id, u.username, u.nickname, u.student_id, u.avatar, u.bio,
+		       u.status, u.device_id, u.created_at, u.last_login_at,
+		       (SELECT COUNT(*) FROM recognitions r WHERE r.user_id = u.id) AS recognition_count,
+		       (SELECT COUNT(*) FROM favorites f WHERE f.user_id = u.id) AS favorite_count
+		FROM users u
+		WHERE u.id = ?
+	`).get(String(id))
+	if (!row) return null
+	return {
+		...toPublicUser(row),
+		recognitionCount: Number(row.recognition_count) || 0,
+		favoriteCount: Number(row.favorite_count) || 0
+	}
+}
+
 function listInvitesAdmin() {
 	const rows = getDb().prepare(`
 		SELECT code, batch, max_uses, used_count, used_by, used_at, created_at
@@ -713,5 +730,6 @@ module.exports = {
 	deleteRecognition,
 	clearRecognitions,
 	listUsersAdmin,
+	getUserDetailAdmin,
 	listInvitesAdmin
 }

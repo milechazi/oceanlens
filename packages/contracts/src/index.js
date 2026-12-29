@@ -109,6 +109,8 @@ export const API = {
 	adminFeedbacks: '/admin/feedbacks',
 	adminFeedbackById: (id) => `/admin/feedbacks/${id}`,
 	adminUsers: '/admin/users',
+	// GET，管理员专用。data.user 包含脱敏资料、现存识别记录数和物种收藏数。
+	adminUserById: (id) => `/admin/users/${encodeURIComponent(id)}`,
 	adminUserStatus: (id) => `/admin/users/${encodeURIComponent(id)}/status`,
 	adminInvites: '/admin/invites',
 	adminUpload: '/admin/upload',
