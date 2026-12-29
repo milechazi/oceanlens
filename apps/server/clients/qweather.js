@@ -361,12 +361,12 @@ async function getOceanTide(stationId, dateStr) {
 	return Object.assign({}, value, { cacheHit })
 }
 
-function formatHm(isoStr) {
-	const text = String(isoStr || '')
-	const m = text.match(/T(\d{2}:\d{2})/)
-	if (m) return m[1]
-	const m2 = text.match(/(\d{2}:\d{2})/)
-	return m2 ? m2[1] : text
+function chinaTime(ms) {
+	return new Date(ms + 8 * 3600000).toISOString()
+}
+
+function formatTideHm(event) {
+	return chinaTime(Date.parse(event.fxTime)).slice(11, 16)
 }
 
 function validTideEvents(tide) {
@@ -376,8 +376,7 @@ function validTideEvents(tide) {
 }
 
 // 聚合预报必须匹配东八区的今天。兼容直接传入一对时刻的调用方。
-function resolveNight(todaySun, nowMs) {
-	const chinaNow = new Date(nowMs + 8 * 3600 * 1000).toISOString()
+function resolveNight(todaySun, chinaNow) {
 	if (!todaySun || (todaySun.fxDate !== undefined && todaySun.fxDate !== chinaNow.slice(0, 10))) return null
 	const { sunrise, sunset } = todaySun
 	const hm = /^(?:[01]\d|2[0-3]):[0-5]\d$/
@@ -451,25 +450,32 @@ function coastalAssessment({ weatherNow, warnings, tide, todaySun, source, warni
 		const diffMin = (ts - nowMs) / 60000
 		if (item.type === 'L') {
 			if (diffMin >= -120 && (!nextLow || ts < nextLow.ts)) {
-				nextLow = { ts, fxTime: item.fxTime, hm: formatHm(item.fxTime), height: item.height, diffMin }
+				nextLow = { ts, fxTime: item.fxTime, hm: formatTideHm(item), height: item.height, diffMin }
 			}
 		} else if (item.type === 'H') {
 			if (diffMin >= 0 && (!nextHigh || ts < nextHigh.ts)) {
-				nextHigh = { ts, fxTime: item.fxTime, hm: formatHm(item.fxTime), height: item.height, diffMin }
+				nextHigh = { ts, fxTime: item.fxTime, hm: formatTideHm(item), height: item.height, diffMin }
 			}
 		}
 	}
 	const inLowTideWindow = Boolean(nextLow && nextLow.diffMin <= 120)
 
-	// 清单重算只传 source，必须保留 null（未知），不能强制转成 false（白天）。
-	const isNight = todaySun === undefined
-		? (source?.isNight === null ? null : Boolean(source?.isNight))
-		: resolveNight(todaySun, nowMs)
+	// 重算优先使用本次预报。旧快照只有明确的昼夜标记时才可沿用。
+	const chinaNow = chinaTime(nowMs)
+	const date = chinaNow.slice(0, 10)
+	const sun = todaySun === undefined ? source?.todaySun : todaySun
+	const isNight = sun === undefined && typeof source?.isNight === 'boolean'
+		? source.isNight : resolveNight(sun, chinaNow)
 
 	const tideEvent = (event) => event && { time: event.hm, height: event.height, fxTime: event.fxTime }
 	const nextLowTide = tideEvent(nextLow)
 	const nextHighTide = tideEvent(nextHigh)
 	const risk = assessBeachRisk(weatherNow, activeWarnings, { level: source?.level, inLowTideWindow, isNight, warningsKnown, nextLowTide })
+	if (risk.level === 'good' && sun && chinaTime(nextLow.ts).slice(0, 10) === date &&
+		nextLow.ts - 120 * 60000 >= Date.parse(`${date}T${sun.sunset}:00+08:00`)) {
+		risk.summary = `今天不宜下滩，下一干潮窗口在日落后（干潮 ${nextLow.hm}），请远离滩涂。`
+		risk.windowAfterSunset = true
+	}
 	const score = { danger: 20, caution: 52, unknown: null, good: 78, optimal: 92 }
 	const badge = { danger: '安全警示', caution: '谨慎观测', unknown: '资料暂缺', good: '窗口外', optimal: '干潮参考' }
 	const suitability = {
@@ -482,6 +488,7 @@ function coastalAssessment({ weatherNow, warnings, tide, todaySun, source, warni
 		inLowTideWindow,
 		warningsKnown,
 		isNight,
+		...(sun && isNight !== null ? { todaySun: { fxDate: date, sunrise: sun.sunrise, sunset: sun.sunset } } : {}),
 		nextLowTide,
 		nextHighTide
 	}
@@ -603,6 +610,7 @@ module.exports = {
 	getWeather7d,
 	getWarnings,
 	getOceanTide,
+	formatTideHm,
 	coastalAssessment,
 	evaluateCoastalSuitability,
 	getCoastalWeatherBundle,

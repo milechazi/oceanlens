@@ -8,7 +8,7 @@
  */
 const speciesKb = require('../species-kb')
 const ecoScene = require('../eco-scene')
-const { coastalAssessment } = require('../../clients/qweather')
+const { coastalAssessment, formatTideHm } = require('../../clients/qweather')
 const amap = require('../../clients/amap')
 const spotsRepo = require('../../repositories/spots')
 const articlesRepo = require('../../repositories/articles')
@@ -319,6 +319,11 @@ async function resolvePlaceCoords(placeText) {
 	return null
 }
 
+function lowTideSummary(risk, low) {
+	if (risk.windowAfterSunset) return risk.summary
+	return low ? `干潮 ${low.time}` : ''
+}
+
 /**
  * 内部工具 2：实时查询任意沿海城市/观察点的天气、风力、24 小时海洋潮汐与赶海适宜度
  */
@@ -349,6 +354,7 @@ async function getCoastalWeatherAndTide({ place = '', lat, lng, datum = 'WGS84',
 		weatherNow: now,
 		warnings: ctx.weather?.warnings,
 		tide,
+		todaySun: ctx.weather?.today,
 		source: ctx.suitability
 	})
 	const weatherBrief = now
@@ -366,7 +372,7 @@ async function getCoastalWeatherAndTide({ place = '', lat, lng, datum = 'WGS84',
 	}
 	if (table.length) {
 		const tableStr = table.slice(0, 4)
-			.map((t) => `${t.type === 'L' ? '干潮' : '满潮'} ${String(t.fxTime || '').slice(11, 16)}(${t.height}m)`)
+			.map((t) => `${t.type === 'L' ? '干潮' : '满潮'} ${formatTideHm(t)}(${t.height}m)`)
 			.join(' / ')
 		lines.push(`- 海洋潮汐（${tide.station.name}站）：${tableStr}`)
 	} else if (tide.reason) {
@@ -392,8 +398,11 @@ async function getCoastalWeatherAndTide({ place = '', lat, lng, datum = 'WGS84',
 			datum: targetDatum,
 			label: `切换海况到「${shortPlace}」`,
 			desc: weatherBrief ? `${weatherBrief} · 实时同步首页潮汐` : '同步至海况定位页'
-		},
-		{
+		}
+	]
+	const allowVisit = suit.level === 'optimal' && suit.isNight === false
+	if (allowVisit) {
+		actions.push({
 			type: 'open_nav',
 			name: resolvedName || locName,
 			lat: targetLat,
@@ -401,10 +410,12 @@ async function getCoastalWeatherAndTide({ place = '', lat, lng, datum = 'WGS84',
 			datum: targetDatum,
 			label: `高德导航去「${shortPlace}」`,
 			desc: '一键拉起外部高德地图路线'
-		}
-	]
+		})
+	} else {
+		lines.push('请优先说明下滩限制，仅提供海况查询，不引导用户前往现场。')
+	}
 	const spotId = matchedSpotId || (ctx.nearestSpot && ctx.nearestSpot.distanceM <= 20000 ? ctx.nearestSpot.id : null)
-	if (spotId) {
+	if (allowVisit && spotId) {
 		actions.push({
 			type: 'app_navigate',
 			routeKey: 'spot_detail',
@@ -425,7 +436,7 @@ async function getCoastalWeatherAndTide({ place = '', lat, lng, datum = 'WGS84',
 		resolvedName || locName,
 		weatherBrief || '实时天气暂缺',
 		suit.label,
-		suit.nextLowTide ? `干潮 ${suit.nextLowTide.time}` : ''
+		lowTideSummary(risk, suit.nextLowTide)
 	].filter(Boolean).join(' · ')
 
 	return {
@@ -668,14 +679,6 @@ async function compareSpecies(input = {}) {
 
 /* ==================== v4.1 内部工具 5：赶海安全与装备清单 ==================== */
 
-function formatTideHm(event) {
-	if (!event) return ''
-	if (event.time) return String(event.time)
-	const raw = String(event.fxTime || '')
-	const m = raw.match(/T(\d{2}:\d{2})/) || raw.match(/(\d{2}:\d{2})/)
-	return m ? m[1] : raw
-}
-
 function formatWarning(warning) {
 	if (!warning || typeof warning !== 'object') return ''
 	return String(warning.title || `${warning.typeName || '气象'}预警${warning.level ? '（' + warning.level + '）' : ''}`).trim()
@@ -687,7 +690,7 @@ function tideArgsError(summary) {
 
 /**
  * 内部工具 5（generate_tide_checklist）：结合实时风力、气温、预警与潮汐状态，
- * 生成分项装备与安全红线清单，并附观察点打卡入口；海况降级时明确标注未知，绝不伪造实况。
+ * 生成分项装备与安全红线清单，仅白天且适宜度为 optimal 时附打卡入口；海况降级时明确标注未知，绝不伪造实况。
  */
 async function generateTideChecklist(input = {}) {
 	if (!input || typeof input !== 'object' || Array.isArray(input)) return tideArgsError('参数校验失败：请传入包含 place 或 lat/lng 的对象')
@@ -853,12 +856,12 @@ async function generateTideChecklist(input = {}) {
 		'三、生态保护与禁捕红线',
 		...redlines.map((item, index) => `${index + 1}. ${item}`),
 		'',
-		'【回答要求】请严格依据以上实时气温、风力、潮汐与预警逐项给出分点清单，优先强调停止/谨慎判定与撤离时机；实时数据缺失的部分必须明确告知未知，绝不编造数值、潮位或预警。潮时仅作参考，严禁据此承诺下滩安全。'
+		'【回答要求】请严格依据以上实时气温、风力、潮汐与预警逐项给出分点清单，优先强调停止/谨慎判定与撤离时机；实时数据缺失的部分必须明确告知未知，绝不编造数值、潮位或预警。潮时仅作参考，严禁据此承诺下滩安全。' + (riskLevel === 'go' ? '' : '不引导用户前往现场。')
 	].join('\n')
 	const summary = [
 		displayName,
 		now ? `${weatherText || '实时天气'} ${temp !== null ? temp + '℃' : ''} ${windText}`.replace(/\s+/g, ' ').trim() : '实时海况暂缺',
-		tideKnown ? [lowEvent ? `干潮 ${lowEvent.time}` : '', highEvent ? `满潮 ${highEvent.time}` : ''].filter(Boolean).join(' / ') || '潮汐已查' : '潮汐暂缺',
+		tideKnown ? [lowTideSummary(risk, lowEvent), highEvent ? `满潮 ${highEvent.time}` : ''].filter(Boolean).join(' / ') || '潮汐已查' : '潮汐暂缺',
 		riskLabel
 	].filter(Boolean).join(' · ')
 	return {

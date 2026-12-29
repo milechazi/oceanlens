@@ -381,7 +381,7 @@ test('v4.1 WP23：compare_species 对单物种缺失或非法参数优雅降级�
 	}
 })
 
-test('v4.1 WP23：generate_tide_checklist 结合实采风力/气温/潮汐生成分项清单与打卡卡片', async (t) => {
+test('v4.1 WP23：generate_tide_checklist 结合实采风力/气温/潮汐生成分项清单，谨慎时只保留查询入口', async (t) => {
 	await startServer(t)
 	speciesKb.refreshIndex()
 	const ecoScene = require('../services/eco-scene')
@@ -444,12 +444,7 @@ test('v4.1 WP23：generate_tide_checklist 结合实采风力/气温/潮汐生成
 	assert.ok(!res.promptText.includes('。。'), '提示词不应出现重复句号')
 	assert.ok(res.checklist.gear.length >= 5 && res.checklist.safety.length >= 4 && res.checklist.redlines.length === 3)
 	assert.ok(res.checklist.gear.some((item) => item.startsWith('防晒防风：') && item.includes('防风外套')))
-	assert.equal(res.actions.length, 3)
-	const checkin = res.actions.find((item) => item.type === 'app_navigate' && item.routeKey === 'spot_detail')
-	assert.ok(checkin, '必须包含观察点打卡入口卡片')
-	assert.equal(checkin.id, 'nav:spot_detail:9')
-	assert.equal(checkin.url, '/pkg-checkin/detail/detail?id=9')
-	assert.ok(res.actions.some((item) => item.type === 'open_nav' && item.gcj02))
+	assert.deepEqual(res.actions.map(item => item.routeKey || item.type), ['sync_scene_location', 'scene'])
 })
 
 test('v4.1 WP23：generate_tide_checklist 在恶劣海况下明确建议取消下滩并强调禁入红线', async (t) => {
@@ -482,7 +477,7 @@ test('v4.1 WP23：generate_tide_checklist 在恶劣海况下明确建议取消�
 		assert.ok(res.promptText.includes(snippet), '恶劣海况清单应包含：' + snippet)
 	}
 	assert.ok(!res.promptText.includes('只在干潮前后安全窗口短时活动'), '停止下滩时不得给出可下滩的矛盾建议')
-	assert.equal(res.actions.find((item) => item.routeKey === 'spot_detail').url, '/pkg-checkin/detail/detail?id=1')
+	assert.deepEqual(res.actions.map(item => item.routeKey || item.type), ['sync_scene_location', 'scene'])
 })
 
 test('v4.1 WP23：generate_tide_checklist 对缺失海况如实降级且不伪造数值，参数白名单严格校验', async (t) => {
@@ -513,7 +508,7 @@ test('v4.1 WP23：generate_tide_checklist 对缺失海况如实降级且不伪�
 	assert.ok(!/\d+℃/.test(res.promptText), '实时天气缺失时不得出现编造的气温数值')
 	assert.ok(!/\d+级/.test(res.promptText), '实时天气缺失时不得出现编造的风力等级')
 	assert.equal(res.checklist.gear.length >= 5, true)
-	assert.equal(res.actions.find((item) => item.routeKey === 'spot_detail').id, 'nav:spot_detail:9')
+	assert.deepEqual(res.actions.map(item => item.routeKey || item.type), ['sync_scene_location', 'scene'])
 
 	// 参数白名单与范围校验：缺失地点、非法坐标/类型、未知字段、占位 (0,0) 全部拒绝。
 	for (const badArgs of [
