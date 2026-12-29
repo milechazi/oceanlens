@@ -223,6 +223,7 @@
     let modelRoot = null
     let boundsRadius = 1
     let loadTimer = 0
+    let loadSeq = 0
     let rafId = 0
     let needsRender = true
     let userMoved = false
@@ -415,6 +416,8 @@
       if (!renderer) return
       clearTimeout(loadTimer)
       disposeModel()
+      // 超时或重试后，旧请求的回调按序号作废
+      const seq = ++loadSeq
       showStage()
       startLoop()
       el.hint.textContent = '正在读取模型文件，请稍候。'
@@ -423,11 +426,13 @@
       // 5 秒兜底：到点还没出模型就当失败，不骗人也不空转
       loadTimer = setTimeout(() => {
         if (modelRoot) return
+        loadSeq += 1
         showFallback('模型加载超时：5 秒内没有完成。')
       }, LOAD_TIMEOUT_MS)
 
       const loader = new GLTFLoader()
       loader.load(modelUrl, (gltf) => {
+        if (seq !== loadSeq) return
         if (!gltf || !gltf.scene) {
           showFallback('模型文件内容无法解析。')
           return
@@ -442,6 +447,7 @@
         el.reset.hidden = false
         startLoop()
       }, (event) => {
+        if (seq !== loadSeq) return
         // 服务端给了 Content-Length 才有 total，没给就走不确定进度条
         if (event && event.lengthComputable && event.total > 0) {
           setStatus('正在加载三维模型…', event.loaded / event.total * 100)
@@ -449,6 +455,7 @@
           setStatus('正在加载三维模型…', null)
         }
       }, (error) => {
+        if (seq !== loadSeq) return
         console.error('[viewer] GLB load failed', error)
         showFallback('模型文件读取失败，可能是地址不可用或文件损坏。')
       })
