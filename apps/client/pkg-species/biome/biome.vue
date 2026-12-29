@@ -101,28 +101,28 @@
 					<text>典型生态食物链</text>
 				</view>
 				<view class="chain-flow">
-					<block v-for="(node, index) in biome.foodChain" :key="'chain' + index">
-						<view class="chain-node">
-							<view class="chain-index">
-								<text class="chain-icon">{{ node.icon }}</text>
-								<text class="chain-step">第 {{ index + 1 }} 阶</text>
-							</view>
+					<view class="chain-node" v-for="(node, index) in biome.foodChain" :key="'chain' + index">
+						<view class="chain-rail">
+							<text class="chain-dot">{{ node.icon }}</text>
+							<view class="chain-line" v-if="index < biome.foodChain.length - 1"></view>
+						</view>
+						<view class="chain-body">
 							<text class="chain-level">{{ node.level }}</text>
 							<view class="chain-pills" v-if="node.names">
 								<view
-									class="chain-names-pill"
+									class="chain-pill"
 									:class="{ linked: chainIds[name] }"
 									v-for="name in splitNames(node.names)"
 									:key="name"
 									@click="goSpecies({ id: chainIds[name] })"
 								>
-									<text class="chain-names">{{ name }}{{ chainIds[name] ? ' ›' : '' }}</text>
+									<image v-if="chainIds[name]" class="chain-thumb" :src="chainThumb(chainIds[name])" mode="aspectFill" lazy-load></image>
+									<text class="chain-name">{{ name }}{{ chainIds[name] ? ' ›' : '' }}</text>
 								</view>
 							</view>
 							<text class="chain-desc" v-if="node.desc">{{ node.desc }}</text>
 						</view>
-						<view class="chain-arrow" v-if="index < biome.foodChain.length - 1">➔</view>
-					</block>
+					</view>
 				</view>
 			</view>
 
@@ -205,7 +205,7 @@
 </template>
 
 <script>
-	import { fetchBiomeDetail } from '@/api/species.js'
+	import { fetchBiomeDetail, resolveMediaUrl } from '@/api/species.js'
 	import { FOOD_CHAIN_IDS } from '@/config/food-chain-ids.js'
 	import { ROUTES } from '@/config/routes.js'
 	import { go, back } from '@/utils/router.js'
@@ -400,6 +400,9 @@
 				} finally {
 					this.loading = false
 				}
+			},
+			chainThumb(id) {
+				return resolveMediaUrl(id + '-1-thumb.jpg', id)
 			},
 			splitNames(names) {
 				return String(names || '').split(/[·、，,\/]/).map((item) => item.trim()).filter(Boolean)
@@ -714,50 +717,6 @@
 	.chain-flow {
 		display: flex;
 		flex-direction: column;
-		gap: 10rpx;
-	}
-
-	.chain-node {
-		display: flex;
-		flex-direction: column;
-		gap: 4rpx;
-		padding: 16rpx 18rpx;
-		border-radius: 16rpx;
-		background-color: rgba(255, 255, 255, 0.08);
-		border-left: 4rpx solid #6FD3E3;
-	}
-
-	.chain-index {
-		display: flex;
-		align-items: center;
-		gap: 10rpx;
-	}
-
-	.chain-icon {
-		font-size: 26rpx;
-	}
-
-	.chain-step {
-		font-size: 18rpx;
-		color: rgba(255, 255, 255, 0.5);
-	}
-
-	.chain-level {
-		font-size: 25rpx;
-		font-weight: 700;
-		color: #FFFFFF;
-	}
-
-	.chain-names {
-		font-size: 22rpx;
-		line-height: 1.6;
-		color: rgba(255, 255, 255, 0.78);
-	}
-
-	.chain-arrow {
-		text-align: center;
-		font-size: 24rpx;
-		color: #6FD3E3;
 	}
 
 	.tip-item {
@@ -1046,35 +1005,92 @@
 		color: rgba(255, 255, 255, 0.78);
 	}
 
-	/* 食物链：荧光青等级 + 白胶囊物种 + 浅青职能说明 */
+	/* 食物链：竖向时间线；收录物种为带缩略图的胶囊，未收录为灰字 */
+	.chain-node {
+		display: flex;
+		gap: 16rpx;
+	}
+
+	.chain-rail {
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		width: 44rpx;
+		flex-shrink: 0;
+	}
+
+	.chain-dot {
+		font-size: 28rpx;
+		line-height: 40rpx;
+	}
+
+	.chain-line {
+		flex: 1;
+		width: 2rpx;
+		margin: 6rpx 0;
+		background-color: rgba(111, 211, 227, 0.45);
+	}
+
+	.chain-body {
+		flex: 1;
+		min-width: 0;
+		padding-bottom: 20rpx;
+	}
+
 	.chain-level {
+		display: block;
 		font-size: 26rpx;
 		font-weight: 700;
+		line-height: 40rpx;
 		color: #38E8DF;
-		text-shadow: 0 0 18rpx rgba(56, 232, 223, 0.4);
 	}
 
-	.chain-names-pill {
-		align-self: flex-start;
-		margin-top: 6rpx;
-		padding: 8rpx 16rpx;
-		border-radius: 12rpx;
-		background-color: rgba(255, 255, 255, 0.92);
+	.chain-pills {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 12rpx;
+		margin-top: 8rpx;
 	}
 
-	.chain-names {
+	.chain-pill {
+		display: flex;
+		align-items: center;
+		gap: 8rpx;
+	}
+
+	.chain-pill.linked {
+		padding: 6rpx 18rpx 6rpx 6rpx;
+		border-radius: 999rpx;
+		background-color: rgba(255, 255, 255, 0.94);
+	}
+
+	.chain-thumb {
+		width: 44rpx;
+		height: 44rpx;
+		border-radius: 50%;
+		background-color: #cfe8ee;
+	}
+
+	.chain-name {
 		font-size: 22rpx;
+		color: rgba(255, 255, 255, 0.5);
+	}
+
+	.chain-pill.linked .chain-name {
 		font-weight: 600;
 		color: #0A2438;
 	}
 
 	.chain-desc {
-		margin-top: 6rpx;
+		display: block;
+		margin-top: 8rpx;
 		font-size: 20rpx;
-		line-height: 1.6;
 		color: rgba(200, 236, 243, 0.82);
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
 	}
-
 	/* 关键短语着色 */
 	.hl-num {
 		background: var(--cxk-highlight-bg, linear-gradient(transparent 58%, rgba(56, 189, 248, 0.24) 58%));
@@ -1101,6 +1117,4 @@
 		color: #FF8C80;
 	}
 
-	.chain-pills { display: flex; flex-wrap: wrap; gap: 12rpx; }
-	.chain-names-pill.linked { background: linear-gradient(135deg, #79eff2, #93ffc9); box-shadow: 0 4rpx 14rpx rgba(0, 0, 0, 0.18); }
 </style>

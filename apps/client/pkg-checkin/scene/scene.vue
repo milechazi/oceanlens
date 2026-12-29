@@ -744,6 +744,8 @@
 				if (res.ok) {
 					uni.showToast({ title: '已定位并刷新周边海况', icon: 'success' })
 				} else {
+					// 定位失败时展开地点列表，方便手动选点
+					this.showPicker = true
 					uni.showToast({ title: res.reason || '定位失败，已保留当前观测点', icon: 'none', duration: 2500 })
 				}
 			},
@@ -752,6 +754,7 @@
 					Math.abs(Number(this.locationStore.lng) - preset.lng) < 0.005
 			},
 			async selectPreset(preset) {
+				this.showPicker = false
 				this.selectedPoi = null
 				this.routeSummary = ''
 				await this.locationStore.selectLocation({
@@ -818,6 +821,7 @@
 				this.searchResults = []
 			},
 			async pickSearchItem(item) {
+				this.showPicker = false
 				this.clearSearch()
 				this.selectedPoi = null
 				this.routeSummary = ''
@@ -1279,7 +1283,7 @@
 	.quick-grid {
 		margin-top: 16rpx;
 		display: grid;
-		grid-template-columns: repeat(3, 1fr);
+		grid-template-columns: repeat(2, 1fr);
 		gap: 10rpx;
 	}
 	.q-cell {
