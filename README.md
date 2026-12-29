@@ -202,7 +202,9 @@ oceanlens/
 | `npm run db:migrate && npm run db:import && npm run db:verify` | 执行 SHA-256 迁移、CSV 事务幂等导入与 16 表验库 |
 | `npm run dev:server` | 启动零依赖后端（`http://127.0.0.1:3000`，同时托管 `/admin/` 与 `/api/ai/ws`） |
 | `npm run dev:admin` / `npm run build:admin` | 启动 PC 管理后台热更新（`5173`）或生产构建至 `apps/admin/dist/` |
-| `npm run build:h5` / `npm run build:app` | 构建手机端 H5 / App-Plus 生产资源至 `apps/client/unpackage/dist/build/` |
+| `npm run build:h5` / `npm run build:app` | 构建手机端 H5 / App-Plus 生产资源至 `apps/client/unpackage/dist/build/`（`app` 会自动递增安卓版本号，见 5.4） |
+| `npm run pack:android` | **安卓打包统一入口**：递增 `versionCode` → 构建 App-Plus 资源 → `check` → 打印 HBuilderX 云端出包核对步骤（见 5.4） |
+| `node scripts/app-version.mjs show\|prepare\|check` | 查看 / 递增 / 校验安卓 `versionCode`（详见 5.4） |
 | `npm test` | 运行全量 39 项 Node 原生自动化单测与安全攻防验证 |
 | `npm run lint` | 运行静态安全与工程规范红线巡检 |
 | `scripts/start.bat` | Windows 双击一键环境检测、建库与菜单启动助手 |
@@ -210,6 +212,37 @@ oceanlens/
 ### 5.3 默认演示账号
 - **移动端演示账号**：`demo` / `cxk123456`（登录页「填入演示账号」需输入验证码 `10086`）；
 - **管理后台账号**：`admin` / 密码见 `apps/server/.env` 中 `ADMIN_PASS`（生产云端已强密码轮换）。
+
+### 5.4 安卓（App-Plus）版本号：`versionCode` 自动递增，别再手改
+
+**为什么需要**：Android 覆盖安装只比较 `versionCode`，`versionName` 只是给人看的展示名。此前 `apps/client/manifest.json` 的 `versionCode` 长期停在 `"300"`，新旧 APK 版本码相同，系统就当成「同一个版本」，覆盖安装不生效（装不上或仍跑旧包）。
+
+**现在的基线**：`versionName = "3.1.0"`、`versionCode = "310"`。版本记录分两层：
+
+- **权威记录（跨工作树共享）**：`<git 公共目录>/oceanlens/app-version.json`（用 `git rev-parse --git-common-dir` 定位，同一个仓库的所有 worktree 共用一份），记录 `highestPreparedCode` 与最近 50 条 `history`（版本码、时间、分支、工作树）。`prepare` 发码前先原子创建锁文件 `<git 公共目录>/oceanlens/app-version.lock`（`O_CREAT|O_EXCL`），并发打包只会排队、不会发出重复版本码；进程崩溃残留的锁超过 30 秒会被自动清理，等不到锁则报错退出且不消耗版本码。
+- **仓库内兜底下限**：`apps/client/version-state.json` 的 `committedFloor`（初始 `300`，即仓库历史上真正发出去过的码），随代码提交；只在独立 clone（全新 `.git`，读不到共享记录）时兜底。
+
+`scripts/app-version.mjs` 是版本记录的唯一管理者：
+
+| 命令 | 作用 |
+| :--- | :--- |
+| `node scripts/app-version.mjs show` | 打印 manifest 的 `versionName` / `versionCode`、共享记录、仓库兜底下限与 HBuilderX 云端出包核对步骤（只读） |
+| `node scripts/app-version.mjs prepare` | **打包前调用**：加锁读取记录 → 算码：manifest 已高于已知最高码就沿用（手动提高），否则在已知最高码上 `+1` → 先写共享记录，再写 `version-state.json`（`committedFloor`）与 `manifest.json`，并打印「版本名 / 之前码 / 本次码」 |
+| `node scripts/app-version.mjs check` | **只读校验**：`manifest.versionCode < 已知最高码` 时报错退出非 0，专门拦「手改回退」与「重复用已发码」 |
+
+**核心规则：版本码只增不减，且同一版本码不会发出两次。** 有人手改到 `400`，下次 `prepare` 得 `400`（不回落），再下一次得 `401`；若有人把 manifest 改回 `305` 而记录已是 `400`，`check` 直接失败、`prepare` 会抬起为 `401`；即使换新 worktree 或把 `version-state.json` 还原成 `300`，共享记录仍记得已准备的最高码，`prepare` 会接着 `+1`，不会重发旧码。
+
+**推荐入口：`npm run pack:android`**（依次执行 `build-client.ps1 -Platform app` → `app-version.mjs check` → `app-version.mjs show`）：在调用 HBuilderX 编译器**之前**自动 `prepare` 并打印本次版本码，构建完成后校验版本并打印云端出包核对步骤；`prepare/check` 失败会直接中止。`npm run build:app` 等同其中的版本递增 + 资源构建两步；`-Platform h5` 完全不调用版本脚本：不读共享发码记录（记录损坏也不影响 h5 构建）、不消耗版本码。
+
+**HBuilderX 图形界面云打包的绕过风险（必看）**：`pack:android` / `build-client.ps1` 只产出 `apps/client/unpackage/dist/build/app-plus` 资源，**真正的 APK 仍要在 HBuilderX 里「发行 → 原生 App-云打包」**。在 HBuilderX 界面直接点云打包不会调用任何脚本，机制上拦不住重复发码，所以：
+
+1. 出包前先在项目根目录执行 `npm run pack:android`（或至少 `node scripts/app-version.mjs prepare`），记下打印的 versionCode；
+2. 在 HBuilderX 打开 `apps/client`，`manifest.json` 可视化界面「基础配置」核对 **应用版本名称 = 3.1.0**、**应用版本号 = 刚才打印的 versionCode**（与文件一致即可，不要手改小）；
+3. 下载 APK 后用 `aapt dump badging <apk> | findstr package` 核对 versionCode 与之一致。
+
+**独立 clone 的限制**：共享记录在 `.git` 目录里，不随仓库提交；全新 clone（或换了 git 目录）读不到它，只能依赖已提交的 `version-state.json` 里的 `committedFloor` 做下限，脚本会在输出里明确提示。如果有人在这样的 clone 里把 `version-state.json` 回退到旧值再打包，仍可能重发旧码——所以每次 `prepare` 之后请把 `manifest.json` 与 `version-state.json` 一起提交。
+
+**提交与门禁**：`node scripts/app-version.mjs check` 可直接用作 CI / 提交前门禁；`npm test` 中的 `apps/server/tests/10-app-version.test.js` 覆盖递增、不降级、手动提高、状态回退、跨工作树、并发发码、加锁与陈旧锁、旧字段兼容与独立 clone 限制等 17 条离线用例（全部在临时目录运行，不改仓库文件）。
 
 ---
 

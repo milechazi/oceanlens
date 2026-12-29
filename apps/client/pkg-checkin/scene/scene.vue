@@ -671,6 +671,7 @@
 			}
 		},
 		onLoad() {
+			this._searchSeq = 0
 			this.locationStore.loadSaved()
 			this.initScene()
 		},
@@ -757,11 +758,13 @@
 					uni.showToast({ title: '请输入城市或观海地标', icon: 'none' })
 					return
 				}
+				const seq = ++this._searchSeq
 				this.searching = true
 				this.searchDone = true
 				this.searchResults = []
 				try {
 					const data = await searchGeoPlaces({ keyword: kw })
+					if (seq !== this._searchSeq) return
 					const merged = []
 					const dbList = Array.isArray(data && data.dbSpots) ? data.dbSpots : []
 					dbList.forEach((s) => {
@@ -793,12 +796,16 @@
 					})
 					this.searchResults = merged
 				} catch (err) {
+					if (seq !== this._searchSeq) return
 					uni.showToast({ title: (err && err.message) || '搜索失败', icon: 'none' })
 				} finally {
-					this.searching = false
+					if (seq === this._searchSeq) this.searching = false
 				}
 			},
 			clearSearch() {
+				// 收起/清空输入时让仍在飞的旧搜索失效，避免它迟到后又把结果写回来
+				this._searchSeq = (this._searchSeq || 0) + 1
+				this.searching = false
 				this.searchKeyword = ''
 				this.searchDone = false
 				this.searchResults = []
