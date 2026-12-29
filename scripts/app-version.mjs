@@ -390,9 +390,7 @@ function writeGuiSteps(versionCode, versionName) {
 }
 
 // check：只读校验，拦「有人把 versionCode 手改回退」与「重复用已发码」，适合放进 CI / 提交前门禁
-// warnOnly：只告警不改退出码，供 h5 构建使用 —— h5 不用 versionCode，别的 worktree 已 prepare 时
-// 不能因为它把 manifest 顶高就拦死与版本号无关的 h5 构建。
-function commandCheck(paths, { warnOnly = false } = {}) {
+function commandCheck(paths) {
 	const manifest = readManifest(paths)
 	const floorInfo = readCommittedFloor(paths.statePath)
 	const location = resolveRecord(paths)
@@ -410,16 +408,11 @@ function commandCheck(paths, { warnOnly = false } = {}) {
 		writeErr(TAG + ' 提示：' + paths.statePath + ' 用的是旧字段 highestIssuedCode（等价于 committedFloor）。')
 	}
 	if (manifest.versionCode < ceiling) {
-		const detail = TAG + ' check 失败：manifest.json 的 versionCode=' + manifest.versionCode +
+		throw new CliError(
+			TAG + ' check 失败：manifest.json 的 versionCode=' + manifest.versionCode +
 			' 低于已发出的最高版本码 ' + ceiling + '。\n' +
 			'  Android 覆盖安装会因为版本码变小而被系统当成降级，请执行 ' +
-			'`node scripts/app-version.mjs prepare` 让它自动抬到 ' + (ceiling + 1) + '，或手工填一个 >= ' + ceiling + ' 的值。'
-		if (!warnOnly) throw new CliError(detail, 1)
-		writeErr(TAG + ' check 告警（--warn-only，不中止本次构建）：manifest.json 的 versionCode=' +
-			manifest.versionCode + ' 低于已知最高已准备码 ' + ceiling + '。\n' +
-			'  h5 构建不使用 versionCode，继续构建；若要打 Android 包，先执行 `npm run pack:android` 或 ' +
-			'`node scripts/app-version.mjs prepare`（会抬到 ' + (ceiling + 1) + '）。')
-		return
+			'`node scripts/app-version.mjs prepare` 让它自动抬到 ' + (ceiling + 1) + '，或手工填一个 >= ' + ceiling + ' 的值。', 1)
 	}
 	write(TAG + ' check 通过：versionName=' + manifest.versionName + ' versionCode=' + manifest.versionCode +
 		' 已知最高已准备码=' + ceiling +
@@ -534,13 +527,8 @@ function commandPrepare(paths) {
 function parseArgs(argv) {
 	let command = ''
 	let root = ''
-	let warnOnly = false
 	for (let index = 0; index < argv.length; index++) {
 		const arg = argv[index]
-		if (arg === '--warn-only') {
-			warnOnly = true
-			continue
-		}
 		if (arg === '--root' || arg === '-r') {
 			root = argv[index + 1] ?? ''
 			if (!root) throw new CliError('--root 需要一个目录参数', 2)
@@ -561,15 +549,14 @@ function parseArgs(argv) {
 		if (command) throw new CliError('一次只能执行一个命令，多余参数：' + arg, 2)
 		command = arg
 	}
-	return { command, root, warnOnly }
+	return { command, root }
 }
 
 function usage() {
-	write('用法：node scripts/app-version.mjs <show|prepare|check> [--root <目录>] [--warn-only]')
+	write('用法：node scripts/app-version.mjs <show|prepare|check> [--root <目录>]')
 	write('  show     查看 manifest / 共享记录 / 仓库兜底下限，并打印 HBuilderX 云打包核对步骤（只读）')
 	write('  prepare  打包前调用：自动递增 versionCode 并写入共享记录 + manifest.json + version-state.json')
 	write('  check    校验模式：manifest.versionCode 低于已知最高已发码时报错退出非 0')
-	write('  --warn-only  仅配合 check：版本码偏低时只告警、不改退出码（h5 构建使用）')
 	write('  --root   指定含 manifest.json 与 version-state.json 的目录（默认 apps/client，测试用）')
 	write('共享记录位置：<git 公共目录>/oceanlens/app-version.json（git rev-parse --git-common-dir，跨 worktree 共享）')
 	write('可用环境变量：' + GIT_DIR_ENV + ' 覆盖 git 公共目录（测试用）；' +
@@ -577,7 +564,7 @@ function usage() {
 }
 
 function main() {
-	const { command, root, warnOnly } = parseArgs(process.argv.slice(2))
+	const { command, root } = parseArgs(process.argv.slice(2))
 	if (command === 'help' || command === '') {
 		usage()
 		return
@@ -592,7 +579,7 @@ function main() {
 		return
 	}
 	if (command === 'check') {
-		commandCheck(paths, { warnOnly })
+		commandCheck(paths)
 		return
 	}
 	throw new CliError('未知命令：' + command + '（可用：show / prepare / check）', 2)

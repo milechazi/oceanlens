@@ -228,11 +228,11 @@ oceanlens/
 | :--- | :--- |
 | `node scripts/app-version.mjs show` | 打印 manifest 的 `versionName` / `versionCode`、共享记录、仓库兜底下限与 HBuilderX 云端出包核对步骤（只读） |
 | `node scripts/app-version.mjs prepare` | **打包前调用**：加锁读取记录 → 算码：manifest 已高于已知最高码就沿用（手动提高），否则在已知最高码上 `+1` → 先写共享记录，再写 `version-state.json`（`committedFloor`）与 `manifest.json`，并打印「版本名 / 之前码 / 本次码」 |
-| `node scripts/app-version.mjs check` | **只读校验**：`manifest.versionCode < 已知最高码` 时报错退出非 0，专门拦「手改回退」与「重复用已发码」；加 `--warn-only` 只告警不改退出码（供 h5 构建用） |
+| `node scripts/app-version.mjs check` | **只读校验**：`manifest.versionCode < 已知最高码` 时报错退出非 0，专门拦「手改回退」与「重复用已发码」 |
 
 **核心规则：版本码只增不减，且同一版本码不会发出两次。** 有人手改到 `400`，下次 `prepare` 得 `400`（不回落），再下一次得 `401`；若有人把 manifest 改回 `305` 而记录已是 `400`，`check` 直接失败、`prepare` 会抬起为 `401`；即使换新 worktree 或把 `version-state.json` 还原成 `300`，共享记录仍记得已准备的最高码，`prepare` 会接着 `+1`，不会重发旧码。
 
-**推荐入口：`npm run pack:android`**（依次执行 `build-client.ps1 -Platform app` → `app-version.mjs check` → `app-version.mjs show`）：在调用 HBuilderX 编译器**之前**自动 `prepare` 并打印本次版本码，构建完成后校验版本并打印云端出包核对步骤；`prepare/check` 失败会直接中止。`npm run build:app` 等同其中的版本递增 + 资源构建两步；`-Platform h5` 只做只读 `check --warn-only`：不消耗版本码，也不因为别的 worktree 已 `prepare` 把共享记录顶高就误拦与版本号无关的 h5 构建（只打印告警）。
+**推荐入口：`npm run pack:android`**（依次执行 `build-client.ps1 -Platform app` → `app-version.mjs check` → `app-version.mjs show`）：在调用 HBuilderX 编译器**之前**自动 `prepare` 并打印本次版本码，构建完成后校验版本并打印云端出包核对步骤；`prepare/check` 失败会直接中止。`npm run build:app` 等同其中的版本递增 + 资源构建两步；`-Platform h5` 完全不调用版本脚本：不读共享发码记录（记录损坏也不影响 h5 构建）、不消耗版本码。
 
 **HBuilderX 图形界面云打包的绕过风险（必看）**：`pack:android` / `build-client.ps1` 只产出 `apps/client/unpackage/dist/build/app-plus` 资源，**真正的 APK 仍要在 HBuilderX 里「发行 → 原生 App-云打包」**。在 HBuilderX 界面直接点云打包不会调用任何脚本，机制上拦不住重复发码，所以：
 
@@ -242,7 +242,7 @@ oceanlens/
 
 **独立 clone 的限制**：共享记录在 `.git` 目录里，不随仓库提交；全新 clone（或换了 git 目录）读不到它，只能依赖已提交的 `version-state.json` 里的 `committedFloor` 做下限，脚本会在输出里明确提示。如果有人在这样的 clone 里把 `version-state.json` 回退到旧值再打包，仍可能重发旧码——所以每次 `prepare` 之后请把 `manifest.json` 与 `version-state.json` 一起提交。
 
-**提交与门禁**：`node scripts/app-version.mjs check` 可直接用作 CI / 提交前门禁；`npm test` 中的 `apps/server/tests/10-app-version.test.js` 覆盖递增、不降级、手动提高、状态回退、跨工作树、并发发码、加锁与陈旧锁、旧字段兼容与独立 clone 限制等 18 条离线用例（全部在临时目录运行，不改仓库文件）。
+**提交与门禁**：`node scripts/app-version.mjs check` 可直接用作 CI / 提交前门禁；`npm test` 中的 `apps/server/tests/10-app-version.test.js` 覆盖递增、不降级、手动提高、状态回退、跨工作树、并发发码、加锁与陈旧锁、旧字段兼容与独立 clone 限制等 17 条离线用例（全部在临时目录运行，不改仓库文件）。
 
 ---
 
