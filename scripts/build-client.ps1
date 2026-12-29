@@ -35,6 +35,18 @@ if (-not $HX) {
 	exit 1
 }
 
+# Android 覆盖安装只认 versionCode：打包前先算版本号。
+# app 平台走 prepare（自动递增并写回 manifest.json 与 version-state.json，永远不会低于已发出的最高码），
+# h5 只做 check（只读，不产生版本号消耗）。放在 HBuilderX 校验之后，避免编译器缺失时白耗一个版本码。
+$versionScript = Join-Path $RepoRoot 'scripts\app-version.mjs'
+$versionAction = if ($Platform -eq 'app') { 'prepare' } else { 'check' }
+& node $versionScript $versionAction --root $Root
+if ($LASTEXITCODE -ne 0) {
+	$versionExit = $LASTEXITCODE
+	Write-Host "版本号 $versionAction 失败（EXIT=$versionExit），已中止打包。请检查 $Root\manifest.json 与 $Root\version-state.json。"
+	exit $versionExit
+}
+
 $out = Join-Path $Root ("unpackage\dist\build\" + $(if ($Platform -eq 'app') { 'app-plus' } else { 'h5' }))
 $env:HX_APP_ROOT = $HX
 $env:UNI_HBUILDERX_PLUGINS = Join-Path $HX 'plugins'

@@ -202,7 +202,8 @@ oceanlens/
 | `npm run db:migrate && npm run db:import && npm run db:verify` | 执行 SHA-256 迁移、CSV 事务幂等导入与 16 表验库 |
 | `npm run dev:server` | 启动零依赖后端（`http://127.0.0.1:3000`，同时托管 `/admin/` 与 `/api/ai/ws`） |
 | `npm run dev:admin` / `npm run build:admin` | 启动 PC 管理后台热更新（`5173`）或生产构建至 `apps/admin/dist/` |
-| `npm run build:h5` / `npm run build:app` | 构建手机端 H5 / App-Plus 生产资源至 `apps/client/unpackage/dist/build/` |
+| `npm run build:h5` / `npm run build:app` | 构建手机端 H5 / App-Plus 生产资源至 `apps/client/unpackage/dist/build/`（`app` 会自动递增安卓版本号，见 5.4） |
+| `node scripts/app-version.mjs show\|prepare\|check` | 查看 / 递增 / 校验安卓 `versionCode`（详见 5.4） |
 | `npm test` | 运行全量 39 项 Node 原生自动化单测与安全攻防验证 |
 | `npm run lint` | 运行静态安全与工程规范红线巡检 |
 | `scripts/start.bat` | Windows 双击一键环境检测、建库与菜单启动助手 |
@@ -210,6 +211,33 @@ oceanlens/
 ### 5.3 默认演示账号
 - **移动端演示账号**：`demo` / `cxk123456`（登录页「填入演示账号」需输入验证码 `10086`）；
 - **管理后台账号**：`admin` / 密码见 `apps/server/.env` 中 `ADMIN_PASS`（生产云端已强密码轮换）。
+
+### 5.4 安卓（App-Plus）版本号：`versionCode` 自动递增，别再手改
+
+**为什么需要**：Android 覆盖安装只比较 `versionCode`，`versionName` 只是给人看的展示名。此前 `apps/client/manifest.json` 的 `versionCode` 长期停在 `"300"`，新旧 APK 版本码相同，系统就当成「同一个版本」，覆盖安装不生效（装不上或仍跑旧包）。
+
+**现在的基线**：`versionName = "3.1.0"`、`versionCode = "310"`；`apps/client/version-state.json` 记录「已发出的最高 versionCode」（初始 `300`，即仓库历史上真正发出去过的码）。`scripts/app-version.mjs` 是这个状态文件的唯一管理者：
+
+| 命令 | 作用 |
+| :--- | :--- |
+| `node scripts/app-version.mjs show` | 打印 manifest 的 `versionName` / `versionCode` 与已记录的最高已发码（只读） |
+| `node scripts/app-version.mjs prepare` | **打包前调用**：本次 `versionCode = max(最高已发码, manifest 当前值)`；若当前值已被占用，就在最高已发码上 `+1`，写回 `manifest.json` 与 `version-state.json`，并打印「版本名 / 之前码 / 本次码」 |
+| `node scripts/app-version.mjs check` | **只读校验**：`manifest.versionCode < 最高已发码` 时报错退出非 0，专门拦「手改回退」 |
+
+**核心规则：版本码只增不减。** 有人手改到 `400`，下次 `prepare` 得 `400`（不回落），再下一次得 `401`；若有人把 manifest 改回 `305` 而状态已是 `400`，`check` 直接失败、`prepare` 会抬起为 `401`，**任何情况下都不会产出低于 `400` 的版本码**。
+
+**两条打包路径都要先过 `prepare`**：
+
+1. **命令行构建**：`npm run build:app`（即 `pwsh -NoProfile -File scripts/build-client.ps1 -Platform app`）—— 脚本已在调用 HBuilderX 编译器**之前**自动执行 `prepare` 并打印本次版本码，`prepare/check` 失败会直接中止打包；`-Platform h5` 只做只读 `check`，不消耗版本码。
+2. **HBuilderX 图形界面云打包（不走 `build-client.ps1`）**：先在项目根目录手动跑一次
+
+   ```bash
+   node scripts/app-version.mjs prepare
+   ```
+
+   它会直接把 `apps/client/manifest.json` 改到本次版本码。随后在 HBuilderX 里「发行 → 原生 App-云打包」，并在 `manifest.json` 可视化界面的「基础配置」里核对 **应用版本名称 = 3.1.0**、**应用版本号 = 刚才打印的 versionCode**（与文件一致即可，不要手改小）。
+
+**提交与门禁**：`prepare` 改出来的 `manifest.json` + `version-state.json` 必须一起提交，否则下次打包会重新用同一个版本码。`node scripts/app-version.mjs check` 可直接用作 CI / 提交前门禁；`npm test` 中的 `apps/server/tests/10-app-version.test.js` 也覆盖了递增、不降级与回退拦截的全套行为。
 
 ---
 
