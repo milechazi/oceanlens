@@ -93,6 +93,44 @@
 				</scroll-view>
 			</view>
 
+			<!-- 三维物种模型展示：资源按需登记，未提供资源时保持科普页面完整可用 -->
+			<view class="model3d-panel">
+				<view class="section-title model3d-title">
+					<text class="section-bar"></text>
+					<text>三维物种模型</text>
+					<text class="model3d-badge">按需加载</text>
+				</view>
+				<view class="model3d-stage">
+					<image
+						v-if="model3dPreview"
+						class="model3d-preview"
+						:src="model3dPreview"
+						mode="aspectFit"
+						@error="onModel3dPreviewError"
+					></image>
+					<image
+						v-else
+						class="model3d-preview model3d-placeholder"
+						src="/static/species/placeholder-1.png"
+						mode="aspectFit"
+					></image>
+					<view class="model3d-overlay">
+						<text class="model3d-status" v-if="detail.model3d">三维资源已登记，可按需加载</text>
+						<text class="model3d-status" v-else>该物种暂未提供三维模型</text>
+						<text class="model3d-hint">当前先展示静态预览，交互查看器将在资源样片确认后启用</text>
+					</view>
+				</view>
+				<view class="model3d-actions" v-if="detail.model3d">
+					<view class="model3d-action primary" @click="prepareModel3d">
+						<text>加载三维模型</text>
+					</view>
+					<view class="model3d-action" @click="downloadModel3d">
+						<text>下载模型包</text>
+					</view>
+				</view>
+				<text class="model3d-credit" v-if="detail.model3d && detail.model3d.licenseNote">{{ detail.model3d.licenseNote }}</text>
+			</view>
+
 			<!-- 2. 暗色流光物种铭牌 -->
 			<view class="nameplate">
 				<view class="nameplate-glow"></view>
@@ -616,6 +654,7 @@
 				videoFailed: false,
 				// 自动播放先静音（移动端策略），用户点一下开原声
 				videoMuted: true,
+				model3dState: 'idle',
 				shareVisible: false,
 				scrolled: false,
 				iucnScale: IUCN_SCALE,
@@ -729,6 +768,11 @@
 			},
 			safety() {
 				return (this.detail && this.detail.safety) || null
+			},
+			model3dPreview() {
+				return this.detail && this.detail.model3d && this.detail.model3d.previewUrl
+					? this.detail.model3d.previewUrl
+					: ''
 			},
 			/** 朗读文本：名称 + 分类 + 学名 + 简介 + 形态 + 第一条冷知识 */
 			ttsSummaryText() {
@@ -951,8 +995,10 @@
 			},
 			async loadDetail(id) {
 				this.loading = true
+				this.model3dState = 'idle'
 				try {
 					this.detail = await fetchSpeciesDetail(id)
+					this.model3dState = this.detail && this.detail.model3d ? 'available' : 'unavailable'
 					this.currentImage = 0
 					this.videoFailed = false
 					// 有专属短片才默认进视频模式，否则安静地展示图集
@@ -964,6 +1010,21 @@
 				} finally {
 					this.loading = false
 				}
+			},
+			prepareModel3d() {
+				if (!this.detail || !this.detail.model3d) {
+					uni.showToast({ title: '该物种暂无三维模型', icon: 'none' })
+					return
+				}
+				this.model3dState = 'pending'
+				uni.showToast({ title: '三维交互查看器待接入', icon: 'none' })
+			},
+			downloadModel3d() {
+				if (!this.detail || !this.detail.model3d || !this.detail.model3d.modelUrl) return
+				uni.showToast({ title: '模型资源已登记，下载入口待接入', icon: 'none' })
+			},
+			onModel3dPreviewError() {
+				this.model3dState = 'preview-error'
 			},
 			/** 切换「生态视频 / 高清图集」；视频不可用时给出提示并留在图集 */
 			switchMode(mode) {
@@ -2586,5 +2647,108 @@
 		color: var(--cxk-text-sub, #3b5978);
 		word-break: break-all;
 		line-height: 1.45;
+	}
+
+	/* ================= 三维物种模型占位区 ================= */
+	.model3d-panel {
+		margin: 28rpx 22rpx 0;
+		padding: 28rpx;
+		border-radius: 24rpx;
+		background: var(--cxk-surface, rgba(255, 255, 255, 0.94));
+		border: 1rpx solid var(--cxk-surface-border, rgba(14, 116, 144, 0.12));
+		box-shadow: var(--cxk-surface-shadow, 0 10rpx 28rpx rgba(13, 59, 102, 0.06));
+	}
+
+	.model3d-title {
+		margin-bottom: 18rpx;
+	}
+
+	.model3d-badge {
+		margin-left: auto;
+		padding: 4rpx 12rpx;
+		border-radius: 999rpx;
+		font-size: 18rpx;
+		font-weight: 500;
+		color: var(--cxk-accent, #0e7490);
+		background-color: var(--cxk-accent-soft, rgba(14, 116, 144, 0.1));
+	}
+
+	.model3d-stage {
+		position: relative;
+		height: 460rpx;
+		overflow: hidden;
+		border-radius: 20rpx;
+		background: radial-gradient(circle at 50% 35%, #164d66 0%, #08202f 58%, #041018 100%);
+	}
+
+	.model3d-preview {
+		width: 100%;
+		height: 100%;
+		opacity: 0.92;
+	}
+
+	.model3d-placeholder {
+		opacity: 0.28;
+		filter: saturate(0.65);
+	}
+
+	.model3d-overlay {
+		position: absolute;
+		left: 24rpx;
+		right: 24rpx;
+		bottom: 22rpx;
+		display: flex;
+		flex-direction: column;
+		gap: 8rpx;
+		padding: 16rpx 18rpx;
+		border-radius: 16rpx;
+		background-color: rgba(3, 12, 20, 0.7);
+		backdrop-filter: blur(10rpx);
+	}
+
+	.model3d-status {
+		font-size: 23rpx;
+		font-weight: 600;
+		color: #ffffff;
+	}
+
+	.model3d-hint {
+		font-size: 19rpx;
+		line-height: 1.5;
+		color: rgba(255, 255, 255, 0.68);
+	}
+
+	.model3d-actions {
+		display: flex;
+		gap: 14rpx;
+		margin-top: 18rpx;
+	}
+
+	.model3d-action {
+		flex: 1;
+		height: 68rpx;
+		border-radius: 999rpx;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		font-size: 22rpx;
+		font-weight: 600;
+		color: var(--cxk-accent, #0e7490);
+		background-color: var(--cxk-accent-soft, rgba(14, 116, 144, 0.1));
+		border: 1rpx solid var(--cxk-chip-border, rgba(14, 116, 144, 0.16));
+	}
+
+	.model3d-action.primary {
+		color: #ffffff;
+		background: linear-gradient(135deg, #0e7490 0%, #0284c7 100%);
+		box-shadow: 0 8rpx 22rpx rgba(14, 140, 158, 0.24);
+	}
+
+	.model3d-credit {
+		display: block;
+		margin-top: 14rpx;
+		font-size: 18rpx;
+		line-height: 1.5;
+		color: var(--cxk-text-muted, #647d96);
 	}
 </style>

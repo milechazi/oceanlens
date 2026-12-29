@@ -278,6 +278,21 @@ export function deriveSafety(name) {
 	return Object.assign({}, SAFETY_LEVELS.safe)
 }
 
+function model3dFallback(id) {
+	if (Number(id) !== 3) return null
+	return {
+		version: 'v1',
+		status: 'draft',
+		modelUrl: '/model-assets/species/3/v1/model.glb',
+		previewUrl: '/model-assets/species/3/v1/preview.png',
+		metadataUrl: '/model-assets/species/3/v1/metadata.json',
+		fileSize: 225048,
+		sha256: '46AEE9B1B1532343F9FB41C1CA511719692DE757C15EB3EF82F714FC6F86A3C5',
+		sourceNote: 'Blender 5.1.2 课程级写实展示样片',
+		licenseNote: '原创课程演示模型，服务器资源尚未发布'
+	}
+}
+
 function normalizeSpecies(raw, fallbackId) {
 	if (!raw || typeof raw !== 'object') return null
 	const id = raw.id !== undefined ? raw.id : fallbackId
@@ -365,7 +380,8 @@ function normalizeSpecies(raw, fallbackId) {
 		legacyStats: raw.legacyStats || null,
 		// 生境与安全：服务端下发就用服务端的，没下发按名称/类群推导
 		habitatZone: raw.habitatZone || deriveHabitatZone(raw.name, group),
-		safety: raw.safety || deriveSafety(raw.name)
+		safety: raw.safety || deriveSafety(raw.name),
+		model3d: raw.model3d || model3dFallback(id)
 	})
 }
 
