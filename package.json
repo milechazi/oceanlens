@@ -14,6 +14,7 @@
     "build:admin": "npm run build --workspace=@oceanlens/admin",
     "build:h5": "pwsh -NoProfile -File scripts/build-client.ps1 -Platform h5",
     "build:app": "pwsh -NoProfile -File scripts/build-client.ps1 -Platform app",
+    "pack:android": "pwsh -NoProfile -File scripts/build-client.ps1 -Platform app && node scripts/app-version.mjs check && node scripts/app-version.mjs show",
     "db:migrate": "node apps/server/scripts/migrate.js up",
     "db:status": "node apps/server/scripts/migrate.js status",
     "db:import": "node apps/server/scripts/import-csv.js",

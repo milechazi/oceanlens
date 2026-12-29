@@ -66,6 +66,15 @@
 					}
 				},
 				{
+					"path": "viewer/viewer",
+					"style": {
+						"navigationStyle": "default",
+						"navigationBarTitleText": "三维模型",
+						"navigationBarBackgroundColor": "#031521",
+						"navigationBarTextStyle": "white"
+					}
+				},
+				{
 					"path": "biome/biome",
 					"style": {
 						"navigationStyle": "custom",

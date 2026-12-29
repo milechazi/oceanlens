@@ -101,6 +101,7 @@ function registerRoutes() {
 	router.add('GET', '/api/admin/feedbacks', adminRoutes.feedbacks)
 	router.add('PATCH', '/api/admin/feedbacks/:id', adminRoutes.updateFeedback)
 	router.add('GET', '/api/admin/users', adminRoutes.users)
+	router.add('GET', '/api/admin/users/:id', adminRoutes.userDetail)
 	router.add('PATCH', '/api/admin/users/:id/status', adminRoutes.updateUserStatus)
 	router.add('GET', '/api/admin/invites', adminRoutes.invites)
 	router.add('GET', '/api/admin/telemetry', adminRoutes.telemetry)
@@ -175,6 +176,7 @@ function createServer() {
 }
 
 function main() {
+	for (const warning of config.gatewayWarnings) logError(warning)
 	db.init()
 	registerRoutes()
 	const server = createServer()

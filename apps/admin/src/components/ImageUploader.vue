@@ -1,8 +1,9 @@
 <script setup>
-import { computed, shallowRef, useTemplateRef } from 'vue'
+import { computed, useTemplateRef } from 'vue'
 import { ElMessage } from '@/utils/element-plus'
 import { Delete, Picture, Upload } from '@element-plus/icons-vue'
 import { uploadImage } from '../api'
+import { useUploadTask } from '../composables/useUploadTask'
 import { resolveMediaUrl } from '../utils/format'
 
 const props = defineProps({
@@ -14,7 +15,7 @@ const props = defineProps({
 
 const modelValue = defineModel({ type: String, default: '' })
 const fileInputRef = useTemplateRef('fileInput')
-const uploading = shallowRef(false)
+const { uploading, run: runUpload } = useUploadTask(modelValue, (file) => uploadImage(file))
 
 const ALLOWED_EXT_RE = /\.(jpe?g|png|webp)$/i
 const MAX_BYTES = 5 * 1024 * 1024
@@ -49,19 +50,12 @@ async function handleFileChange(event) {
     return
   }
 
-  uploading.value = true
   try {
-    const res = await uploadImage(file)
-    if (res?.url) {
-      modelValue.value = res.url
-      ElMessage.success('图片上传成功')
-    } else {
-      ElMessage.error('上传响应缺少文件地址')
-    }
+    const result = await runUpload(file)
+    if (result.status === 'success') ElMessage.success('图片上传成功')
+    else if (result.status === 'invalid') ElMessage.error('上传响应缺少文件地址')
   } catch {
     // 400 / 413 / 415 具体错误信息已由 request.js 统一弹出
-  } finally {
-    uploading.value = false
   }
 }
 </script>

@@ -42,11 +42,17 @@ function toPublicUser(row) {
 }
 
 function findById(id) {
-	return getDb().prepare('SELECT * FROM users WHERE id = ?').get(String(id))
+	return getDb().prepare(`
+		SELECT u.*, c.account_state FROM users u
+		LEFT JOIN user_account_controls c ON c.user_id = u.id WHERE u.id = ?
+	`).get(String(id))
 }
 
 function findByUsername(username) {
-	return getDb().prepare('SELECT * FROM users WHERE username = ?').get(String(username))
+	return getDb().prepare(`
+		SELECT u.*, c.account_state FROM users u
+		LEFT JOIN user_account_controls c ON c.user_id = u.id WHERE u.username = ?
+	`).get(String(username))
 }
 
 function createUser({ username, password, nickname, studentId, bio }) {
@@ -162,6 +168,7 @@ function updateUserStatus(id, status) {
 	const db = getDb()
 	const existing = findById(id)
 	if (!existing) return null
+	if (existing.account_state === 'merged') throw relationConflict(1)
 	db.prepare('UPDATE users SET status = ? WHERE id = ?').run(targetStatus, String(id))
 	return { id: existing.id, status: targetStatus }
 }
@@ -175,16 +182,188 @@ function bumpTokenVersion(id) {
 	getDb().prepare('UPDATE users SET token_version = token_version + 1 WHERE id = ?').run(id)
 }
 
-/** 注销时清空该用户的三张表记录（调用方负责事务）。 */
-function deleteUserRows(db, userId) {
-	db.prepare('DELETE FROM favorites WHERE user_id = ?').run(userId)
-	db.prepare('DELETE FROM recognitions WHERE user_id = ?').run(userId)
-	db.prepare('DELETE FROM users WHERE id = ?').run(userId)
+function relationConflict(count) {
+	return new HttpError(409, '账号仍有关联数据，请联系管理员处理', 409, {
+		data: { relatedCount: count }
+	})
 }
 
-/** 普通账号：连带收藏、历史一并删除。 */
-function deleteAccount(userId) {
-	transaction((db) => deleteUserRows(db, String(userId)))
+function addCount(db, metric, category, bucket, events) {
+	if (!events) return
+	db.prepare(`
+		INSERT INTO privacy_counts (metric, category, bucket, events) VALUES (?, ?, ?, ?)
+		ON CONFLICT(metric, category, bucket) DO UPDATE SET events = events + excluded.events
+	`).run(metric, Number(category) || 0, String(bucket || ''), Number(events))
+}
+
+function archiveAndDeleteAccountData(db, userId) {
+	const recognitionRows = db.prepare(`
+		SELECT coalesce(s.id, 0) AS species_id, COUNT(*) AS n
+		FROM recognitions r LEFT JOIN species s ON s.id = r.species_id
+		WHERE r.user_id = ? GROUP BY s.id
+	`).all(userId)
+	for (const row of recognitionRows) addCount(db, 'recognition', row.species_id, '', row.n)
+
+	const checkinRows = db.prepare(`
+		SELECT spot_id,
+			CASE WHEN distance_m < 100 THEN '0-99' WHEN distance_m < 500 THEN '100-499' ELSE '500+' END AS bucket,
+			COUNT(*) AS n
+		FROM checkins
+		WHERE (user_id = ? AND actor_key IN ('', ?)) OR (user_id = '' AND actor_key = ?)
+		GROUP BY spot_id, bucket
+	`).all(userId, 'u:' + userId, 'u:' + userId)
+	for (const row of checkinRows) addCount(db, 'checkin', row.spot_id, row.bucket, row.n)
+
+	const feedbackRows = db.prepare(`
+		SELECT CASE WHEN type IN ('bug', 'suggestion', 'data') THEN type ELSE 'other' END || '/' ||
+			CASE WHEN status IN ('pending', 'replied', 'resolved') THEN status ELSE 'unknown' END AS bucket,
+			COUNT(*) AS n FROM feedbacks WHERE user_id = ? GROUP BY bucket
+	`).all(userId)
+	for (const row of feedbackRows) addCount(db, 'feedback', 0, row.bucket, row.n)
+
+	const chatRows = db.prepare(`
+		SELECT CASE WHEN is_bad = 1 THEN 'bad' ELSE 'normal' END AS bucket, COUNT(*) AS n
+		FROM ai_chat_logs WHERE user_id = ? GROUP BY bucket
+	`).all(userId)
+	for (const row of chatRows) addCount(db, 'chat', 0, row.bucket, row.n)
+	const errors = db.prepare(`
+		SELECT count(*) AS n FROM ai_chat_logs WHERE user_id = ? AND trim(error_msg) <> ''
+	`).get(userId)
+	addCount(db, 'chat_error', 0, '', errors.n)
+
+	const aiRows = db.prepare(`
+		SELECT CASE WHEN kind IN ('chat_ws','chat_http','identify','tts','provider_test')
+			THEN kind ELSE 'other' END AS kind, COUNT(*) AS calls,
+			SUM(status IN ('ok', 'fallback_ok', 'cache_hit')) AS successes,
+			SUM(status = 'error') AS errors, SUM(status = 'aborted') AS aborted,
+			SUM(fallback_used = 1) AS fallbacks, SUM(cache_hit = 1) AS cache_hits,
+			SUM(CASE WHEN latency_ms > 0 THEN latency_ms ELSE 0 END) AS latency_sum,
+			SUM(latency_ms > 0) AS latency_count,
+			SUM(CASE WHEN first_token_ms > 0 THEN first_token_ms ELSE 0 END) AS first_token_sum,
+			SUM(first_token_ms > 0) AS first_token_count,
+			SUM(prompt_tokens) AS prompt_tokens, SUM(completion_tokens) AS completion_tokens,
+			SUM(total_tokens) AS total_tokens, SUM(reasoning_chars) AS reasoning_chars,
+			SUM(CASE WHEN kind IN ('chat_http', 'chat_ws', 'provider_test') THEN reply_chars ELSE 0 END) AS reply_chars,
+			SUM(tool_call_count) AS tool_calls
+		FROM ai_call_logs WHERE user_id = ? GROUP BY 1
+	`).all(userId)
+	const saveAi = db.prepare(`
+		INSERT INTO privacy_ai_totals
+		(kind, calls, successes, errors, aborted, fallbacks, cache_hits, latency_sum, latency_count,
+		 first_token_sum, first_token_count, prompt_tokens, completion_tokens, total_tokens,
+		 reasoning_chars, reply_chars, tool_calls)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(kind) DO UPDATE SET
+		calls = calls + excluded.calls, successes = successes + excluded.successes,
+		errors = errors + excluded.errors, aborted = aborted + excluded.aborted,
+		fallbacks = fallbacks + excluded.fallbacks, cache_hits = cache_hits + excluded.cache_hits,
+		latency_sum = latency_sum + excluded.latency_sum, latency_count = latency_count + excluded.latency_count,
+		first_token_sum = first_token_sum + excluded.first_token_sum, first_token_count = first_token_count + excluded.first_token_count,
+		prompt_tokens = prompt_tokens + excluded.prompt_tokens, completion_tokens = completion_tokens + excluded.completion_tokens,
+		total_tokens = total_tokens + excluded.total_tokens, reasoning_chars = reasoning_chars + excluded.reasoning_chars,
+		reply_chars = reply_chars + excluded.reply_chars, tool_calls = tool_calls + excluded.tool_calls
+	`)
+	for (const row of aiRows) saveAi.run(row.kind, ...['calls', 'successes', 'errors', 'aborted', 'fallbacks', 'cache_hits', 'latency_sum', 'latency_count', 'first_token_sum', 'first_token_count', 'prompt_tokens', 'completion_tokens', 'total_tokens', 'reasoning_chars', 'reply_chars', 'tool_calls'].map(key => Number(row[key]) || 0))
+
+	db.prepare('DELETE FROM favorites WHERE user_id = ?').run(userId)
+	db.prepare('DELETE FROM recognitions WHERE user_id = ?').run(userId)
+	db.prepare('DELETE FROM feedbacks WHERE user_id = ?').run(userId)
+	db.prepare('DELETE FROM ai_chat_logs WHERE user_id = ?').run(userId)
+	db.prepare('DELETE FROM ai_call_logs WHERE user_id = ?').run(userId)
+	db.prepare(`DELETE FROM checkins WHERE (user_id = ? AND actor_key IN ('', ?)) OR (user_id = '' AND actor_key = ?)`).run(userId, 'u:' + userId, 'u:' + userId)
+	db.prepare(`DELETE FROM spot_favorites WHERE (user_id = ? AND actor_key IN ('', ?)) OR (user_id = '' AND actor_key = ?)`).run(userId, 'u:' + userId, 'u:' + userId)
+	db.prepare('UPDATE invite_codes SET used_by = \'\', used_at = NULL WHERE used_by = ?').run(userId)
+}
+
+// 发现新增的用户外键时先检查引用，防止 RESTRICT 抛出 500 或 CASCADE 静默删除。
+function countExtraReferences(db, userId) {
+	const references = db.prepare(`
+		SELECT m.name AS child, f."from" AS column_name, coalesce(f."to", 'id') AS parent_key
+		FROM sqlite_schema m JOIN pragma_foreign_key_list(m.name) f
+		WHERE m.type = 'table' AND f."table" = 'users' COLLATE NOCASE
+	`).all()
+	let count = 0
+	for (const ref of references) {
+		const quote = name => '"' + name.replaceAll('"', '""') + '"'
+		const row = db.prepare(`
+			SELECT count(*) AS n FROM ${quote(ref.child)} c JOIN users u
+			ON u.${quote(ref.parent_key)} = c.${quote(ref.column_name)} WHERE u.id = ?
+		`).get(userId)
+		count += row.n
+	}
+	return count
+}
+
+function detachAccountOperations(db, userId) {
+	const now = Date.now()
+	const hidden = JSON.stringify({ accountDeleted: true })
+	// 先通过作业编号找到另一方的审计摘要，再抹掉作业双方的标识和预览。
+	db.prepare(`
+		UPDATE admin_audit_logs
+		SET target_user_id = NULL, summary_json = ?
+		WHERE target_user_id = ? OR instr(summary_json, ?) > 0 OR operation_id IN (
+			SELECT id FROM account_operation_jobs WHERE source_user_id = ? OR target_user_id = ?
+				OR instr(choices_json, ?) > 0 OR instr(preview_json, ?) > 0
+			UNION SELECT operation_id FROM admin_audit_logs WHERE target_user_id = ?
+		)
+	`).run(hidden, userId, userId, userId, userId, userId, userId, userId)
+	db.prepare(`
+		UPDATE account_operation_jobs
+		SET status = CASE WHEN status = 'completed' THEN status ELSE 'cancelled' END,
+			cancelled_at = CASE WHEN status = 'completed' THEN cancelled_at ELSE coalesce(cancelled_at, ?) END,
+			source_user_id = NULL, target_user_id = NULL,
+			choices_json = json_set(?, '$.previousStatus', status), preview_json = ?
+		WHERE source_user_id = ? OR target_user_id = ?
+		   OR instr(choices_json, ?) > 0 OR instr(preview_json, ?) > 0
+	`).run(now, hidden, hidden, userId, userId, userId, userId)
+	db.prepare('DELETE FROM user_group_members WHERE user_id = ?').run(userId)
+	db.prepare('DELETE FROM user_tag_members WHERE user_id = ?').run(userId)
+	db.prepare('DELETE FROM user_policy_overrides WHERE user_id = ?').run(userId)
+	db.prepare('DELETE FROM user_account_controls WHERE user_id = ?').run(userId)
+	db.prepare(`
+		UPDATE user_account_controls
+		SET merged_into = NULL, merge_target_deleted = (account_state = 'merged'),
+		    merged_at = NULL, reason = '', updated_at = ?
+		WHERE merged_into = ?
+	`).run(now, userId)
+}
+
+function deleteUserRows(db, userId, expectedVersion) {
+	const current = db.prepare('SELECT token_version FROM users WHERE id = ?').get(userId)
+	if (!current || (expectedVersion !== undefined && current.token_version !== expectedVersion)) {
+		throw new HttpError(CODES.UNAUTHORIZED, '登录已过期，请重新登录', 401)
+	}
+	const state = db.prepare(`
+		SELECT account_state, banned_until FROM user_account_controls WHERE user_id = ?
+	`).get(userId)
+	if (state?.account_state === 'merged' ||
+		(state?.account_state === 'banned' && (state.banned_until === null || state.banned_until > Date.now()))) {
+		throw new HttpError(403, '当前账号状态不允许自行注销', 403)
+	}
+	const actorKey = 'u:' + userId
+	const conflicts = db.prepare(`
+		SELECT (
+			SELECT count(*) FROM checkins
+			WHERE (user_id = ? AND actor_key NOT IN ('', ?))
+			   OR (actor_key = ? AND user_id NOT IN ('', ?))
+		) + (
+			SELECT count(*) FROM spot_favorites
+			WHERE (user_id = ? AND actor_key NOT IN ('', ?))
+			   OR (actor_key = ? AND user_id NOT IN ('', ?))
+		) AS n
+	`).get(userId, actorKey, actorKey, userId, userId, actorKey, actorKey, userId)
+	if (conflicts.n) throw relationConflict(conflicts.n)
+
+	detachAccountOperations(db, userId)
+	archiveAndDeleteAccountData(db, userId)
+	const remaining = countExtraReferences(db, userId)
+	if (remaining) throw relationConflict(remaining)
+	const deleted = db.prepare('DELETE FROM users WHERE id = ?').run(userId)
+	if (deleted.changes !== 1) throw new Error('注销账号失败')
+}
+
+function deleteAccount(userId, expectedVersion) {
+	transaction((db) => deleteUserRows(db, String(userId), expectedVersion))
 	return true
 }
 
@@ -192,11 +371,13 @@ function seedAccount(db, account, options = {}) {
 	const now = Date.now()
 	const { salt, hash } = hashPassword('cxk123456')
 	const tokenVersion = Number(options.tokenVersion) || 0
+	// 停用状态必须随重建保留，否则管理员停用的公开 demo 注销一次就会重新变成启用状态。
+	const status = Number(options.status) === 0 ? 0 : 1
 	db.prepare(`
-		INSERT OR REPLACE INTO users
+		INSERT INTO users
 			(id, username, nickname, student_id, avatar, bio, password_hash, password_salt, token_version, status, device_id, created_at, last_login_at)
 		VALUES
-			(?, ?, ?, ?, '', ?, ?, ?, ?, 1, '', ?, ?)
+			(?, ?, ?, ?, '', ?, ?, ?, ?, ?, '', ?, ?)
 	`).run(
 		account.id,
 		account.username,
@@ -206,6 +387,7 @@ function seedAccount(db, account, options = {}) {
 		hash,
 		salt,
 		tokenVersion,
+		status,
 		now,
 		now
 	)
@@ -214,22 +396,24 @@ function seedAccount(db, account, options = {}) {
 
 /**
  * 演示账号保护：删掉后立刻按同 id 重建，
- * token_version 用旧值 +1，保证注销前的旧 token 仍然失效。
+ * token_version 用旧值 +1，保证注销前的旧 token 仍然失效；
+ * 重建沿用旧 status，停用的 demo 不会因为注销而复活。
  */
 function resetDemoAccount(user) {
 	const nextVersion = Number((user && user.token_version) || 0) + 1
+	const status = Number(user && user.status) === 0 ? 0 : 1
 	transaction((db) => {
-		deleteUserRows(db, String(user.id))
-		seedAccount(db, DEMO_ACCOUNT, { tokenVersion: nextVersion })
+		deleteUserRows(db, String(user.id), user.token_version)
+		seedAccount(db, DEMO_ACCOUNT, { tokenVersion: nextVersion, status })
 	})
 	return true
 }
 
 function cleanupLegacySeedAccounts(db) {
-	const rows = db.prepare("SELECT id FROM users WHERE id LIKE 'u_seed_%' AND username <> ?")
+	const rows = db.prepare("SELECT id FROM users WHERE id GLOB 'u_seed_*' AND username <> ?")
 		.all(DEMO_ACCOUNT.username)
 	for (const row of rows) {
-		deleteUserRows(db, String(row.id))
+		deleteAccount(row.id)
 	}
 }
 
@@ -475,6 +659,23 @@ function listUsersAdmin(options = {}) {
 	}
 }
 
+function getUserDetailAdmin(id) {
+	const row = getDb().prepare(`
+		SELECT u.id, u.username, u.nickname, u.student_id, u.avatar, u.bio,
+		       u.status, u.device_id, u.created_at, u.last_login_at,
+		       (SELECT COUNT(*) FROM recognitions r WHERE r.user_id = u.id) AS recognition_count,
+		       (SELECT COUNT(*) FROM favorites f WHERE f.user_id = u.id) AS favorite_count
+		FROM users u
+		WHERE u.id = ?
+	`).get(String(id))
+	if (!row) return null
+	return {
+		...toPublicUser(row),
+		recognitionCount: Number(row.recognition_count) || 0,
+		favoriteCount: Number(row.favorite_count) || 0
+	}
+}
+
 function listInvitesAdmin() {
 	const rows = getDb().prepare(`
 		SELECT code, batch, max_uses, used_count, used_by, used_at, created_at
@@ -529,5 +730,6 @@ module.exports = {
 	deleteRecognition,
 	clearRecognitions,
 	listUsersAdmin,
+	getUserDetailAdmin,
 	listInvitesAdmin
 }

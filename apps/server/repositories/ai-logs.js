@@ -105,8 +105,23 @@ function insertAiCallLog(entry = {}) {
 	return { id: Number(info.lastInsertRowid), createdAt }
 }
 
+function averageMs(sum, count) {
+	return count > 0 ? Math.round(sum / count) : 0
+}
+
 function getAiCallTelemetry() {
 	const db = getDb()
+	const archived = db.prepare(`
+		SELECT COALESCE(SUM(calls), 0) AS calls, COALESCE(SUM(successes), 0) AS successes,
+			COALESCE(SUM(errors), 0) AS errors, COALESCE(SUM(aborted), 0) AS aborted,
+			COALESCE(SUM(fallbacks), 0) AS fallbacks, COALESCE(SUM(cache_hits), 0) AS cache_hits,
+			COALESCE(SUM(latency_sum), 0) AS latency_sum, COALESCE(SUM(latency_count), 0) AS latency_count,
+			COALESCE(SUM(first_token_sum), 0) AS first_token_sum, COALESCE(SUM(first_token_count), 0) AS first_token_count,
+			COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens, COALESCE(SUM(completion_tokens), 0) AS completion_tokens,
+			COALESCE(SUM(total_tokens), 0) AS total_tokens, COALESCE(SUM(reasoning_chars), 0) AS reasoning_chars,
+			COALESCE(SUM(reply_chars), 0) AS reply_chars
+		FROM privacy_ai_totals
+	`).get()
 	const since24h = Date.now() - 24 * 60 * 60 * 1000
 	const raw = db.prepare(`
 		SELECT
@@ -117,8 +132,10 @@ function getAiCallTelemetry() {
 			COALESCE(SUM(CASE WHEN status = 'aborted' THEN 1 ELSE 0 END), 0) AS aborted_calls,
 			COALESCE(SUM(CASE WHEN fallback_used = 1 THEN 1 ELSE 0 END), 0) AS fallback_calls,
 			COALESCE(SUM(CASE WHEN cache_hit = 1 THEN 1 ELSE 0 END), 0) AS cache_hit_calls,
-			ROUND(AVG(CASE WHEN latency_ms > 0 THEN latency_ms END)) AS avg_latency_ms,
-			ROUND(AVG(CASE WHEN first_token_ms > 0 THEN first_token_ms END)) AS avg_first_token_ms,
+			COALESCE(SUM(CASE WHEN latency_ms > 0 THEN latency_ms END), 0) AS latency_sum,
+			COUNT(CASE WHEN latency_ms > 0 THEN 1 END) AS latency_count,
+			COALESCE(SUM(CASE WHEN first_token_ms > 0 THEN first_token_ms END), 0) AS first_token_sum,
+			COUNT(CASE WHEN first_token_ms > 0 THEN 1 END) AS first_token_count,
 			COALESCE(SUM(prompt_tokens), 0) AS total_prompt_tokens,
 			COALESCE(SUM(completion_tokens), 0) AS total_completion_tokens,
 			COALESCE(SUM(total_tokens), 0) AS total_tokens,
@@ -129,8 +146,10 @@ function getAiCallTelemetry() {
 
 	const successCalls = Number(raw.success_calls) || 0
 	const errorCalls = Number(raw.error_calls) || 0
-	const finishedCalls = successCalls + errorCalls
-	const successRate = finishedCalls > 0 ? Math.round((successCalls / finishedCalls) * 1000) / 10 : null
+	const archivedSuccesses = Number(archived.successes) || 0
+	const archivedErrors = Number(archived.errors) || 0
+	const finishedCalls = successCalls + errorCalls + archivedSuccesses + archivedErrors
+	const successRate = finishedCalls > 0 ? Math.round(((successCalls + archivedSuccesses) / finishedCalls) * 1000) / 10 : null
 
 	const byModel = db.prepare(`
 		SELECT
@@ -161,15 +180,21 @@ function getAiCallTelemetry() {
 		lastCalledAt: Number(row.last_called_at) || 0
 	}))
 
+	// 匿名归档仅保留通道，模型、供应商和最近 24 小时仍以现存明细为准。
 	const byKind = db.prepare(`
-		SELECT
-			kind,
-			COUNT(*) AS calls,
-			COALESCE(SUM(CASE WHEN status IN ('ok', 'fallback_ok', 'cache_hit') THEN 1 ELSE 0 END), 0) AS success_calls,
-			COALESCE(SUM(CASE WHEN status = 'error' THEN 1 ELSE 0 END), 0) AS error_calls,
-			COALESCE(SUM(CASE WHEN cache_hit = 1 THEN 1 ELSE 0 END), 0) AS cache_hit_calls,
-			ROUND(AVG(CASE WHEN latency_ms > 0 THEN latency_ms END)) AS avg_latency_ms
-		FROM ai_call_logs
+		WITH totals AS (
+			SELECT kind, calls, successes, errors, cache_hits, latency_sum, latency_count
+			FROM privacy_ai_totals
+			UNION ALL
+			SELECT kind, COUNT(*), SUM(status IN ('ok', 'fallback_ok', 'cache_hit')),
+				SUM(status = 'error'), SUM(cache_hit = 1),
+				SUM(CASE WHEN latency_ms > 0 THEN latency_ms ELSE 0 END), SUM(latency_ms > 0)
+			FROM ai_call_logs GROUP BY kind
+		)
+		SELECT kind, SUM(calls) AS calls, SUM(successes) AS success_calls,
+			SUM(errors) AS error_calls, SUM(cache_hits) AS cache_hit_calls,
+			SUM(latency_sum) AS latency_sum, SUM(latency_count) AS latency_count
+		FROM totals
 		GROUP BY kind
 		ORDER BY calls DESC
 	`).all().map((row) => ({
@@ -178,7 +203,7 @@ function getAiCallTelemetry() {
 		successCalls: Number(row.success_calls) || 0,
 		errorCalls: Number(row.error_calls) || 0,
 		cacheHitCalls: Number(row.cache_hit_calls) || 0,
-		avgLatencyMs: Number(row.avg_latency_ms) || 0
+		avgLatencyMs: averageMs(row.latency_sum, row.latency_count)
 	}))
 
 	const byProvider = db.prepare(`
@@ -201,21 +226,21 @@ function getAiCallTelemetry() {
 
 	return {
 		summary: {
-			totalCalls: Number(raw.total_calls) || 0,
+			totalCalls: (Number(raw.total_calls) || 0) + Number(archived.calls || 0),
 			calls24h: Number(raw.calls_24h) || 0,
-			successCalls,
-			errorCalls,
-			abortedCalls: Number(raw.aborted_calls) || 0,
-			fallbackCalls: Number(raw.fallback_calls) || 0,
-			cacheHitCalls: Number(raw.cache_hit_calls) || 0,
+			successCalls: successCalls + Number(archived.successes || 0),
+			errorCalls: errorCalls + Number(archived.errors || 0),
+			abortedCalls: (Number(raw.aborted_calls) || 0) + Number(archived.aborted || 0),
+			fallbackCalls: (Number(raw.fallback_calls) || 0) + Number(archived.fallbacks || 0),
+			cacheHitCalls: (Number(raw.cache_hit_calls) || 0) + Number(archived.cache_hits || 0),
 			successRate,
-			avgLatencyMs: Number(raw.avg_latency_ms) || 0,
-			avgFirstTokenMs: Number(raw.avg_first_token_ms) || 0,
-			totalPromptTokens: Number(raw.total_prompt_tokens) || 0,
-			totalCompletionTokens: Number(raw.total_completion_tokens) || 0,
-			totalTokens: Number(raw.total_tokens) || 0,
-			totalReasoningChars: Number(raw.total_reasoning_chars) || 0,
-			totalReplyChars: Number(raw.total_reply_chars) || 0
+			avgLatencyMs: averageMs(raw.latency_sum + archived.latency_sum, raw.latency_count + archived.latency_count),
+			avgFirstTokenMs: averageMs(raw.first_token_sum + archived.first_token_sum, raw.first_token_count + archived.first_token_count),
+			totalPromptTokens: raw.total_prompt_tokens + archived.prompt_tokens,
+			totalCompletionTokens: raw.total_completion_tokens + archived.completion_tokens,
+			totalTokens: raw.total_tokens + archived.total_tokens,
+			totalReasoningChars: raw.total_reasoning_chars + archived.reasoning_chars,
+			totalReplyChars: raw.total_reply_chars + archived.reply_chars
 		},
 		byModel,
 		byKind,

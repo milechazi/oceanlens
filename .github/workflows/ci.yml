@@ -64,11 +64,11 @@ jobs:
         with:
           node-version: '24'
 
-      - name: Install admin dependencies
-        run: npm --prefix apps/admin install --no-package-lock --no-audit --no-fund --registry=https://registry.npmjs.org
+      - name: Install workspace dependencies
+        run: npm ci --no-audit --no-fund --registry=https://registry.npmjs.org
 
       - name: Build admin production bundle
-        run: npm --prefix apps/admin run build
+        run: npm run build:admin
 
   repo-hygiene:
     name: 仓库红线巡检（密钥 / 体积 / 目录规范）

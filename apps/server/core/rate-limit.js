@@ -26,6 +26,12 @@ function reset(key) {
 	buckets.delete(key)
 }
 
+function resetAccount(userId) {
+	for (const prefix of ['pwd', 'del-account', 'feedback', 'ai-chat', 'ai-identify', 'provider', 'ws-chat', 'tts']) {
+		reset(prefix + ':' + userId)
+	}
+}
+
 const timer = setInterval(() => {
 	const now = Date.now()
 	for (const [key, list] of buckets.entries()) {
@@ -34,4 +40,4 @@ const timer = setInterval(() => {
 }, 5 * 60 * 1000)
 if (typeof timer.unref === 'function') timer.unref()
 
-module.exports = { tooMany, record, reset }
+module.exports = { tooMany, record, reset, resetAccount }

@@ -8,6 +8,7 @@
  */
 const speciesKb = require('../species-kb')
 const ecoScene = require('../eco-scene')
+const { coastalAssessment, parseWindScaleMax, formatTideHm } = require('../../clients/qweather')
 const amap = require('../../clients/amap')
 const spotsRepo = require('../../repositories/spots')
 const articlesRepo = require('../../repositories/articles')
@@ -89,6 +90,71 @@ const QUICK_COASTAL_PLACES = [
 
 /** 记录已通过白名单校验的动作对象，使多次聚合（工具内部 → 编排器 → 原生循环）保持幂等。 */
 const SANITIZED_ACTIONS = new WeakSet()
+
+/**
+ * 海况动作门禁：危险或未知海况只保留看信息的能力，不把用户引向现场。
+ * riskLevel 为 stop / unknown 时，移除外部导航、GPS 打卡入口与任何撤离/避难引导动作；
+ * 查看海况、切换潮汐位置、物种/文章卡和公开信息链接仍保留。caution 属于已知风险，不扩大阻断。
+ * 本函数只做过滤，不改写风险值、安全文案或工具返回结构，供工具出口与编排器最终聚合共用。
+ */
+function normalizeCoastalRiskLevel(raw) {
+	const level = String(raw || '').trim().toLowerCase()
+	if (level === 'stop' || level === 'danger') return 'stop'
+	if (level === 'unknown') return 'unknown'
+	if (level === 'caution' || level === 'good') return 'caution'
+	if (level === 'go' || level === 'optimal' || level === 'safe') return 'go'
+	return null
+}
+
+function isRestrictedCoastalRisk(raw) {
+	const level = normalizeCoastalRiskLevel(raw)
+	return level === 'stop' || level === 'unknown'
+}
+
+/** 聚合多个海况结果时取最保守状态：stop > unknown > caution > go。 */
+function selectCoastalRiskLevel(levels) {
+	const normalized = (Array.isArray(levels) ? levels : [levels])
+		.map(normalizeCoastalRiskLevel)
+		.filter(Boolean)
+	if (normalized.includes('stop')) return 'stop'
+	if (normalized.includes('unknown')) return 'unknown'
+	if (normalized.includes('caution')) return 'caution'
+	if (normalized.includes('go')) return 'go'
+	return null
+}
+
+function isRiskyCoastalAction(action) {
+	if (!action || typeof action !== 'object') return false
+	const type = String(action.type || '').trim().toLowerCase()
+	if (/^open[_-]?nav(?:$|[_-])/.test(type)) return true
+	const route = String(action.routeKey || action.route || '').trim().toLowerCase()
+	const descriptors = [type, route, action.kind, action.category, action.action, action.purpose]
+		.filter((item) => item !== undefined && item !== null)
+		.map((item) => String(item).toLowerCase())
+		.join(' ')
+	if (/evac|shelter|escape|relocat|撤离|避险|疏散/.test(descriptors)) return true
+	if (action.evacuation === true || action.evacuate === true || action.isEvacuation === true) return true
+	if (/check[\s_-]?in|gps[\s_-]?checkin|打卡/.test(descriptors)) return true
+	// 若候选联动把撤离引导做成 open_url 等通用类型，仍按用户可见文案兜底拦截。
+	if (/撤离|避险|疏散|逃生|避难/.test([action.label, action.name, action.desc].filter(Boolean).join(' '))) return true
+	return /spot[_-]?detail|spots[_-]?list|check[_-]?in|gps/.test(route)
+}
+
+// 编排器只传递汇总风险和原动作对象。用只读卡保留窗口限制，避免其他工具重新带入打卡入口。
+const OUTSIDE_WINDOW_ACTIONS = new WeakSet()
+
+function gateCoastalActionsByRisk(actions, riskLevel, outsideWindow = false) {
+	const list = Array.isArray(actions) ? actions : []
+	const restrictedWindow = outsideWindow || String(riskLevel).trim().toLowerCase() === 'good'
+	if (!restrictedWindow && !isRestrictedCoastalRisk(riskLevel) && !list.some((item) => OUTSIDE_WINDOW_ACTIONS.has(item))) return list.slice()
+	const allowed = list.filter((action) => !isRiskyCoastalAction(action))
+	if (restrictedWindow) {
+		for (const item of allowed) {
+			if (item?.type === 'sync_scene_location' || item?.routeKey === 'scene') OUTSIDE_WINDOW_ACTIONS.add(item)
+		}
+	}
+	return allowed
+}
 
 /**
  * 严格校验并归一化返回给前端的动作卡片对象；不合法一律返回 null 静默丢弃。
@@ -318,6 +384,11 @@ async function resolvePlaceCoords(placeText) {
 	return null
 }
 
+function lowTideSummary(risk, low) {
+	if (risk.windowAfterSunset) return risk.summary
+	return low ? `干潮 ${low.time}` : ''
+}
+
 /**
  * 内部工具 2：实时查询任意沿海城市/观察点的天气、风力、24 小时海洋潮汐与赶海适宜度
  */
@@ -343,20 +414,44 @@ async function getCoastalWeatherAndTide({ place = '', lat, lng, datum = 'WGS84',
 	const ctx = await ecoScene.buildCoastalContext(targetLat, targetLng, targetDatum, { recommendLimit: 4 })
 	const locName = (ctx.location && ctx.location.displayName) || resolvedName || '沿海位置'
 	const now = ctx.weather && ctx.weather.now
-	const suit = ctx.suitability || {}
 	const tide = ctx.tide || {}
+	const { suitability: suit, risk, tideTable: table, warnings } = coastalAssessment({
+		weatherNow: now,
+		warnings: ctx.weather?.warnings,
+		tide,
+		todaySun: ctx.weather?.today,
+		source: ctx.suitability
+	})
+	// 窗口外保留 caution 提示，但不能据此放行现场动作。
+	const outsideWindow = !suit.inLowTideWindow || ctx.suitability?.level === 'good' || ctx.suitability?.inLowTideWindow === false
+	const assessedLevel = deriveCoastalRiskLevel({ now, suitability: suit, warnings, outsideWindow })
+	// 上游未知不能被重算出的普通风雨 caution 覆盖，已确认危险仍然优先。
+	// 未提供上游等级时，仅在本次日照和预警资料齐全时采用重算结果。
+	const canAssess = ctx.suitability?.level === undefined && ctx.weather?.today && suit.isNight !== null &&
+		Array.isArray(ctx.weather.warnings) && suit.warningsKnown
+	const sourceLevel = canAssess ? assessedLevel : normalizeCoastalRiskLevel(ctx.suitability?.level) || 'unknown'
+	const riskLevel = selectCoastalRiskLevel([assessedLevel, sourceLevel])
+	const weatherBrief = now
+		? [now.text, now.temp && now.temp + '℃', now.windDir, formatWindScaleText(now.windScale) || '风力资料暂缺'].filter(Boolean).join(' ')
+		: ''
 	const lines = [
 		`【实时海况与海洋潮汐工具返回 · ${resolvedName || locName}】`,
 		`- 实况地区：${locName}${ctx.location && ctx.location.formattedAddress ? '（' + ctx.location.formattedAddress + '）' : ''}`
 	]
-	if (now) {
-		lines.push(`- 实时天气：${now.text} ${now.temp}℃（体感 ${now.feelsLike}℃），${now.windDir} ${now.windScale}级，湿度 ${now.humidity}%，能见度 ${now.vis}km`)
+	if (weatherBrief) {
+		const details = [now.feelsLike && '体感 ' + now.feelsLike + '℃', now.humidity && '湿度 ' + now.humidity + '%', now.vis && '能见度 ' + now.vis + 'km']
+		lines.push('- 实时天气：' + [weatherBrief, ...details].filter(Boolean).join('，'))
 	} else {
 		lines.push('- 实时天气：暂不可用（已优雅降级）')
 	}
-	if (tide.station && Array.isArray(tide.tideTable) && tide.tideTable.length) {
-		const tableStr = tide.tideTable.slice(0, 4)
-			.map((t) => `${t.type === 'L' ? '干潮' : '满潮'} ${String(t.fxTime || '').slice(11, 16)}(${t.height}m)`)
+	const warningSummary = warnings.map(formatWarning).filter(Boolean).join('、')
+	const warningLine = suit.warningsKnown
+		? warningSummary || '当前接口未返回生效预警，仍须以当地气象台最新发布为准'
+		: warningSummary ? `${warningSummary}（预警信息不完整）` : '预警状态未知，请核实当地气象台最新发布'
+	lines.push(`- 生效气象预警：${warningLine}`)
+	if (table.length) {
+		const tableStr = table.slice(0, 4)
+			.map((t) => `${t.type === 'L' ? '干潮' : '满潮'} ${formatTideHm(t)}(${t.height}m)`)
 			.join(' / ')
 		lines.push(`- 海洋潮汐（${tide.station.name}站）：${tableStr}`)
 	} else if (tide.reason) {
@@ -365,8 +460,13 @@ async function getCoastalWeatherAndTide({ place = '', lat, lng, datum = 'WGS84',
 	if (suit.label) {
 		lines.push(`- 赶海观测适宜度：${suit.label} —— ${suit.summary || ''}`)
 	}
+	if (riskLevel === 'stop') {
+		lines.push('- 综合风险：已确认危险海况，建议取消下滩并远离滩涂、礁石和迎浪岸线。')
+	} else if (riskLevel === 'unknown') {
+		lines.push('- 综合风险：海况未知，暂缓下滩并先核实当地气象与官方潮汐信息。')
+	}
 	if (ctx.nearestSpot) {
-		lines.push(`- 最近精选观察点：${ctx.nearestSpot.name}（距此 ${ctx.nearestSpot.distanceText}，潮汐提示：${ctx.nearestSpot.tideTip || '退潮前后观察'}）`)
+		lines.push(`- 最近精选观察点：${ctx.nearestSpot.name}（距此 ${ctx.nearestSpot.distanceText}）`)
 	}
 	if (Array.isArray(ctx.recommendedSpecies) && ctx.recommendedSpecies.length) {
 		lines.push(`- 当地推荐观察物种：${ctx.recommendedSpecies.map((s) => s.name).join('、')}`)
@@ -381,9 +481,12 @@ async function getCoastalWeatherAndTide({ place = '', lat, lng, datum = 'WGS84',
 			lng: targetLng,
 			datum: targetDatum,
 			label: `切换海况到「${shortPlace}」`,
-			desc: now ? `${now.text} ${now.temp}℃ · 实时同步首页潮汐` : '同步至海况定位页'
-		},
-		{
+			desc: weatherBrief ? `${weatherBrief} · 实时同步首页潮汐` : '同步至海况定位页'
+		}
+	]
+	const allowVisit = riskLevel === 'go' && !outsideWindow && suit.level === 'optimal' && suit.isNight === false
+	if (allowVisit) {
+		actions.push({
 			type: 'open_nav',
 			name: resolvedName || locName,
 			lat: targetLat,
@@ -391,10 +494,12 @@ async function getCoastalWeatherAndTide({ place = '', lat, lng, datum = 'WGS84',
 			datum: targetDatum,
 			label: `高德导航去「${shortPlace}」`,
 			desc: '一键拉起外部高德地图路线'
-		}
-	]
+		})
+	} else {
+		lines.push('请优先说明下滩限制，仅提供海况查询，不引导用户前往现场。')
+	}
 	const spotId = matchedSpotId || (ctx.nearestSpot && ctx.nearestSpot.distanceM <= 20000 ? ctx.nearestSpot.id : null)
-	if (spotId) {
+	if (allowVisit && spotId) {
 		actions.push({
 			type: 'app_navigate',
 			routeKey: 'spot_detail',
@@ -413,8 +518,9 @@ async function getCoastalWeatherAndTide({ place = '', lat, lng, datum = 'WGS84',
 
 	const shortSummary = [
 		resolvedName || locName,
-		now ? `${now.text} ${now.temp}℃ ${now.windDir}${now.windScale}级` : '海况已查',
-		suit.nextLowTide ? `干潮 ${suit.nextLowTide.time}` : ''
+		weatherBrief || '实时天气暂缺',
+		riskLevel === 'unknown' && !suit.label.includes('海况未知') ? `海况未知 · ${suit.label}` : suit.label,
+		lowTideSummary(risk, suit.nextLowTide)
 	].filter(Boolean).join(' · ')
 
 	return {
@@ -422,7 +528,8 @@ async function getCoastalWeatherAndTide({ place = '', lat, lng, datum = 'WGS84',
 		cached: Boolean(ctx.cached),
 		summary: shortSummary,
 		promptText: lines.join('\n'),
-		actions: dedupeActions(actions, 3),
+		riskLevel,
+		actions: gateCoastalActionsByRisk(dedupeActions(actions, 3), riskLevel, !allowVisit),
 		// 供内部组合工具（赶海清单等）复用同一份实采海况，避免重复请求上游与口径漂移。
 		snapshot: {
 			resolvedName: resolvedName || locName,
@@ -430,9 +537,15 @@ async function getCoastalWeatherAndTide({ place = '', lat, lng, datum = 'WGS84',
 			now: now || null,
 			suit,
 			tide,
-			warnings: (ctx.weather && Array.isArray(ctx.weather.warnings)) ? ctx.weather.warnings : [],
+			warnings,
+			outsideWindow,
+			warningLine,
+			risk,
+			table,
 			nearestSpot: ctx.nearestSpot || null,
 			recommendedSpecies: Array.isArray(ctx.recommendedSpecies) ? ctx.recommendedSpecies : [],
+			sourceLowTime: ctx.suitability?.nextLowTide?.time,
+			sourceHighTime: ctx.suitability?.nextHighTide?.time,
 			sourceDegraded: Boolean(ctx.degraded)
 		}
 	}
@@ -653,22 +766,44 @@ async function compareSpecies(input = {}) {
 
 /* ==================== v4.1 内部工具 5：赶海安全与装备清单 ==================== */
 
-function parseWindScaleMax(windScale) {
-	const numbers = String(windScale || '').match(/\d+(?:\.\d+)?/g)
-	return numbers && numbers.length ? Math.max.apply(null, numbers.map(Number)) : 0
-}
-
-function formatTideHm(event) {
-	if (!event) return ''
-	if (event.time) return String(event.time)
-	const raw = String(event.fxTime || '')
-	const m = raw.match(/T(\d{2}:\d{2})/) || raw.match(/(\d{2}:\d{2})/)
-	return m ? m[1] : raw
+/** 仅对可信风力原值追加“级”；缺失/非法值返回空串，由安全文案标注资料暂缺。 */
+function formatWindScaleText(rawWindScale) {
+	if (parseWindScaleMax(rawWindScale) === null) return ''
+	if (typeof rawWindScale === 'number') return `${rawWindScale}级`
+	const text = rawWindScale.trim()
+	if (/^(?:无风|静风|calm)$/i.test(text)) return '0级'
+	return /级风?$/.test(text) ? text : `${text}级`
 }
 
 function formatWarning(warning) {
-	if (!warning || typeof warning !== 'object') return ''
-	return String(warning.title || `${warning.typeName || '气象'}预警${warning.level ? '（' + warning.level + '）' : ''}`).trim()
+	const title = String(warning?.title || '').trim()
+	const typeName = String(warning?.typeName || '').trim() || '气象'
+	const level = String(warning?.level || '').trim()
+	return title || `${typeName}预警${level ? '（' + level + '）' : ''}`
+}
+
+/**
+ * 与赶海清单一同使用风险口径：缺实时天气/适宜度或适宜度未知 → unknown；
+ * 大风≥7级、暴雨/强对流或高等级预警 → stop；雷雨、夜间、一般预警等已知风险 → caution；
+ * 其余可观测海况 → go。只有 stop（含上游 danger）与 unknown 进入动作门禁。
+ */
+function deriveCoastalRiskLevel({ now, suitability, warnings, outsideWindow = false } = {}) {
+	const suit = suitability || {}
+	const activeWarnings = Array.isArray(warnings) ? warnings.filter((item) => item && typeof item === 'object') : []
+	const weatherText = String((now && now.text) || '')
+	const windMax = parseWindScaleMax(now ? now.windScale : null)
+	const windKnown = windMax !== null
+	const severeWarning = activeWarnings.some((item) => /台风|大风|暴雨|雷电|海浪|风暴潮|冰雹|高温|寒潮|暴雪|霜冻|道路结冰|橙|红|orange|red|severe|extreme/i.test(`${formatWarning(item)} ${item.typeName || ''} ${item.level || ''} ${item.severity || ''} ${item.severityColor || ''}`))
+	const stormy = /暴雨|雷阵雨|台风|冰雹|暴雪|雷暴大风|强对流|狂风/.test(weatherText)
+	// 严重预警和上游 danger 是独立于天气实况的已知危险证据：实况超时也必须保留 stop。
+	const danger = Boolean(suit.level === 'danger' || severeWarning || stormy || (windKnown && windMax >= 7))
+	const caution = Boolean(now && !danger && (suit.level === 'caution' || (windKnown && windMax >= 5) || /雨|雷/.test(weatherText) || activeWarnings.length > 0 || /雪|雾|霾|沙尘/.test(weatherText) || suit.isNight))
+	// 已知危险/灾害预警优先保留；其余场景缺可靠风力时不能把 0 级回退当成安全结论。
+	if (danger) return 'stop'
+	if (!now) return 'unknown'
+	if (!windKnown || !suit.level || suit.level === 'unknown') return 'unknown'
+	if (caution || outsideWindow || suit.level === 'good' || suit.inLowTideWindow === false) return 'caution'
+	return suit.level === 'optimal' || suit.level === 'safe' ? 'go' : 'unknown'
 }
 
 function tideArgsError(summary) {
@@ -677,7 +812,8 @@ function tideArgsError(summary) {
 
 /**
  * 内部工具 5（generate_tide_checklist）：结合实时风力、气温、预警与潮汐状态，
- * 生成分项装备与安全红线清单，并附观察点打卡入口；海况降级时明确标注未知，绝不伪造实况。
+ * 生成分项装备与安全红线清单；仅白天干潮窗口内且综合风险为 go 时附观察点等快捷入口，其余情况
+ * 只保留安全文案、风险状态与信息类动作，明确标注未知、绝不伪造实况。
  */
 async function generateTideChecklist(input = {}) {
 	if (!input || typeof input !== 'object' || Array.isArray(input)) return tideArgsError('参数校验失败：请传入包含 place 或 lat/lng 的对象')
@@ -723,46 +859,46 @@ async function generateTideChecklist(input = {}) {
 	const now = snapshot.now || null
 	const suit = snapshot.suit || {}
 	const tide = snapshot.tide || {}
-	const warnings = Array.isArray(snapshot.warnings) ? snapshot.warnings.filter((item) => item && typeof item === 'object') : []
+	const { warnings, risk, table } = snapshot
 	const displayName = String(snapshot.resolvedName || snapshot.locName || place.trim() || '该沿海地点')
 	const suitLabel = String(suit.label || '').trim()
 	const suitSummary = String(suit.summary || '').trim().replace(/[。；;，,\s]+$/g, '')
 	const suitDetail = suitSummary ? '——' + suitSummary : ''
 	const weatherText = String((now && now.text) || '')
 	const windDir = String((now && now.windDir) || '')
-	const windScale = String((now && now.windScale) || '')
-	const windMax = parseWindScaleMax(windScale)
-	const temp = now && Number.isFinite(Number(now.temp)) && String(now.temp).trim() !== '' ? Number(now.temp) : null
-	const feelsLike = now && Number.isFinite(Number(now.feelsLike)) && String(now.feelsLike).trim() !== '' ? Number(now.feelsLike) : null
-	const table = Array.isArray(tide.tideTable) ? tide.tideTable : []
+	const windScaleText = formatWindScaleText(now?.windScale)
+	const { windMax, severeWarning } = risk
+	const temp = now?.temp != null && Number.isFinite(Number(now.temp)) && String(now.temp).trim() !== '' ? Number(now.temp) : null
+	const feelsLike = now?.feelsLike != null && Number.isFinite(Number(now.feelsLike)) && String(now.feelsLike).trim() !== '' ? Number(now.feelsLike) : null
 	const stationName = String((tide.station && tide.station.name) || '')
 	const tideKnown = Boolean(stationName && table.length)
 	const tableText = table.slice(0, 4).map((item) => `${item.type === 'L' ? '干潮' : '满潮'} ${formatTideHm(item)}（${item.height}m）`).join(' / ')
-	const lowEvent = suit.nextLowTide && formatTideHm(suit.nextLowTide)
-		? { time: formatTideHm(suit.nextLowTide), height: suit.nextLowTide.height }
-		: (() => { const hit = table.find((item) => item.type === 'L'); return hit ? { time: formatTideHm(hit), height: hit.height } : null })()
-	const highEvent = suit.nextHighTide && formatTideHm(suit.nextHighTide)
-		? { time: formatTideHm(suit.nextHighTide), height: suit.nextHighTide.height }
-		: (() => { const hit = table.find((item) => item.type === 'H'); return hit ? { time: formatTideHm(hit), height: hit.height } : null })()
+	// 兼容只给出时分的旧场景摘要，展示前核对站点潮表，风险仍按完整时间戳判断。
+	function displayEvent(event, type, time) {
+		const hit = event || table.find((item) => item.type === type && formatTideHm(item) === time)
+		return hit ? { time: formatTideHm(hit), height: hit.height } : null
+	}
+	const lowEvent = displayEvent(suit.nextLowTide, 'L', snapshot.sourceLowTime)
+	const highEvent = displayEvent(suit.nextHighTide, 'H', snapshot.sourceHighTime)
 	const isNight = Boolean(suit.isNight)
 	const inLowWindow = Boolean(suit.inLowTideWindow)
 	const rainy = /雨|雷/.test(weatherText)
-	const snowOrFog = /雪|雾|霾|沙尘/.test(weatherText)
 	const thunder = /雷/.test(weatherText) || warnings.some((item) => /雷电|雷雨/.test(formatWarning(item)))
-	const warningSummary = warnings.map(formatWarning).filter(Boolean).join('、')
-	const severeWarning = warnings.some((item) => /台风|大风|暴雨|雷电|海浪|风暴潮|冰雹|高温|寒潮|暴雪|霜冻|道路结冰|橙|红/.test(`${formatWarning(item)} ${item.typeName || ''} ${item.level || ''} ${item.severity || ''}`))
-	const stormy = /暴雨|雷阵雨|台风|冰雹|暴雪|雷暴大风|强对流|狂风/.test(weatherText)
-	const danger = Boolean(now && (suit.level === 'danger' || windMax >= 7 || severeWarning || stormy))
-	const caution = Boolean(now && !danger && (suit.level === 'caution' || windMax >= 5 || rainy || warnings.length > 0 || snowOrFog || isNight))
-	const riskLevel = (!now || !suit.level || suit.level === 'unknown') ? 'unknown' : (danger ? 'stop' : (caution ? 'caution' : 'go'))
-	const riskLabel = { stop: '建议取消下滩', caution: '谨慎前往 · 岸线观察优先', go: '可择机赶海 · 仍须守潮汐红线', unknown: '海况未知 · 暂勿下滩' }[riskLevel]
+	const riskLevel = base.riskLevel
+	const riskLabel = risk.label
+	const riskGuidance = riskLevel === 'stop' ? '建议取消下滩' : riskLevel === 'unknown' ? '海况未知 · 暂缓下滩' : riskLabel
+	const windText = windScaleText ? windDir + windScaleText : '风力暂缺'
+	const actionGuidance = riskLevel !== 'go'
+		? '当前风险等级不提供导航、GPS 打卡或撤离引导类动作，不要声称下方有相关卡片。不引导用户前往现场。'
+		: base.actions.some((item) => item.routeKey === 'spot_detail')
+			? '并提醒用户可点击下方观察点卡片查看详情与打卡。' : ''
 
 	const gear = []
 	gear.push('防滑鞋（必备）：穿包脚、鞋底有深纹且能涉水的溯溪鞋或防滑雨靴；礁石附着藤壶与牡蛎壳、泥滩湿滑，严禁穿拖鞋、凉鞋或赤脚。')
 	if (now) {
 		const parts = []
 		if (/晴|多云|少云|晴间/.test(weatherText) || (temp !== null && temp >= 26)) parts.push('宽檐遮阳帽、透气防晒衣、防晒霜和太阳镜')
-		if (windMax >= 4 || (temp !== null && temp <= 18) || (feelsLike !== null && feelsLike <= 17)) parts.push(`防风外套（当前${windDir}${windScale}级${temp !== null ? '、气温 ' + temp + '℃' : ''}）`)
+		if (windMax >= 4 || (temp !== null && temp <= 18) || (feelsLike !== null && feelsLike <= 17)) parts.push(`防风外套（当前${windText}${temp !== null ? '、气温 ' + temp + '℃' : ''}）`)
 		if ((temp !== null && temp <= 15) || (feelsLike !== null && feelsLike <= 13)) parts.push('保暖速干内层，衣物打湿后及时更换')
 		if (rainy || /雪/.test(weatherText)) parts.push('轻便雨衣、防水裤和手机防水袋（海边风大优先雨衣，不建议打伞）')
 		if (!parts.length) parts.push('轻便防晒帽、透气长袖防晒衣、防晒霜与轻薄防风外套')
@@ -779,18 +915,18 @@ async function generateTideChecklist(input = {}) {
 	const safety = []
 	safety.push('结伴与报备：不独自赶海，出发前告知家人准确地点、同行人和返回时间，全程保持通信畅通，未成年人须成人全程看护。')
 	if (riskLevel === 'stop') {
-		safety.push(`停止下滩（首要红线）：${suitLabel || '海况危险'}${suitDetail}。请取消下滩涂、登礁石和追浪拍照行程，只在岸上安全区域远观。`)
-		safety.push(`防风浪红线：当前${windDir}${windScale}级${weatherText ? '、' + weatherText : ''}${temp !== null ? '、气温 ' + temp + '℃' : ''}；严禁进入礁石区、低洼泥滩、潮沟和迎浪堤岸，不靠近浪涌与涌浪区。`)
+		safety.push(`停止下滩（首要红线）：${suitLabel || '海况危险'}${suitDetail}。请取消下滩涂、登礁石和追浪拍照行程，请远离岸线。`)
+		safety.push(`防风浪红线：当前${windText}${weatherText ? '、' + weatherText : ''}${temp !== null ? '、气温 ' + temp + '℃' : ''}；严禁进入礁石区、低洼泥滩、潮沟和迎浪堤岸，不靠近浪涌与涌浪区。`)
 	} else if (riskLevel === 'caution') {
-		safety.push(`谨慎观测：${suitLabel || '海况需留意'}${suitDetail}。优先走高处栈道、堤顶或坚硬岸线，不进入低洼滩涂和孤立礁石。`)
-		if (windMax >= 5 || suit.level === 'caution') safety.push(`防风浪提醒：当前${windDir}${windScale}级${weatherText ? '、' + weatherText : ''}，远离礁石迎浪面、浪蚀沟与湿滑斜坡，不背浪拍照、不在浪大时靠近水线。`)
+		safety.push(`谨慎观测：${suitLabel || '海况需留意'}${suitDetail}。仅限高处岸线观察，不下滩，远离低洼滩涂和孤立礁石。`)
+		if (windMax >= 5 || suit.level === 'caution') safety.push(`防风浪提醒：当前${windText}${weatherText ? '、' + weatherText : ''}，远离礁石迎浪面、浪蚀沟与湿滑斜坡，不背浪拍照、不在浪大时靠近水线。`)
 	} else if (riskLevel === 'unknown') {
-		safety.push('海况不明：实时天气、风力或潮汐数据不完整，无法判断是否适合下滩；按暂缓下滩处理，请先核实当地气象与潮汐官方信息，海况不明时不进入礁石和滩涂。')
+		safety.push(`海况不明：${riskLabel}。按暂缓下滩处理，请先核实当地气象与潮汐官方信息，海况不明时不进入礁石和滩涂。`)
 	} else {
-		safety.push(`海况总体平稳但仍须守红线：${suitLabel || '海况平稳'}${suitDetail}。只在已开放、熟悉的岸线短时活动，不涉水过深、不攀爬湿滑礁石。`)
+		safety.push(`潮时参考：${riskLabel}${suitDetail}。`)
 	}
 	if (warnings.length) {
-		safety.push(`气象预警：${warningSummary}。${severeWarning ? '预警生效期间不要下滩涂或礁石，服从当地管理部门与救生人员劝导。' : '留意预警是否升级，风浪增大时立即上岸。'}`)
+		safety.push(`气象预警：${snapshot.warningLine}。${severeWarning ? '预警生效期间不要下滩涂或礁石，服从当地管理部门与救生人员劝导。' : '留意预警是否升级，风浪增大时立即上岸。'}`)
 	}
 	if (rainy || thunder) {
 		safety.push(`防雨防雷：${thunder ? '雷雨时立即离开沙滩、礁石和空旷岸线，不靠近孤立高树、金属杆和迎风坡；' : '雨天岸线湿滑且能见度下降，缩短停留时间；'}穿雨衣不撑伞，避开积水潮沟。`)
@@ -799,9 +935,9 @@ async function generateTideChecklist(input = {}) {
 		const tideNodes = [lowEvent ? `最近干潮 ${lowEvent.time}${lowEvent.height !== undefined ? '（潮高 ' + lowEvent.height + 'm）' : ''}` : '', highEvent ? `下次满潮 ${highEvent.time}${highEvent.height !== undefined ? '（潮高 ' + highEvent.height + 'm）' : ''}` : ''].filter(Boolean).join('，')
 		const tideAdvice = riskLevel === 'stop'
 			? '但综合海况已判定停止下滩，即使临近干潮也不得进入滩涂、礁石和潮沟；若已在岸边请远离低洼处并及时撤离。'
-			: (inLowWindow ? '当前正值干潮前后窗口，但仍须在涨潮前至少提前 1 小时撤离。' : '只在干潮前后安全窗口短时活动，涨潮前至少提前 1 小时撤离低洼滩涂、潮沟和礁石。')
+			: '潮时仅供参考，不能据此判断下滩安全。若已在滩涂，请在涨潮前至少提前 1 小时撤离。'
 		safety.push(`潮汐红线：${tideNodes ? tideNodes + '。' : ''}${tideAdvice}不追逐退潮线，不困守沙洲或孤礁，发现海水回涨立即向高处撤离。`)
-		if (isNight) safety.push('夜观红线：当前为夜间，光线不足且涨潮难辨；必须结伴携灯并穿反光标识，只走熟悉的高处岸线，严禁下深泥滩或未开发礁石。')
+		if (isNight) safety.push('夜观红线：当前为夜间，光线不足且涨潮难辨，请远离滩涂和礁石。')
 	} else {
 		safety.push(`潮汐红线：实时潮汐数据暂不可用${tide.reason ? '（' + tide.reason + '）' : ''}。未核实当地官方潮汐表、不知道干满潮时刻与涨落潮方向时，不要下滩涂或礁石，更不能凭感觉判断潮水。`)
 	}
@@ -809,7 +945,7 @@ async function generateTideChecklist(input = {}) {
 		safety.push(`高温防暑：当前气温 ${temp !== null ? temp + '℃' : '较高'}${feelsLike !== null ? '、体感 ' + feelsLike + '℃' : ''}，避开正午暴晒时段，及时补水补盐；出现头晕、恶心或乏力立即到阴凉处求助并拨打 120。`)
 	}
 	if ((temp !== null && temp <= 12) || (feelsLike !== null && feelsLike <= 10)) {
-		safety.push(`低温防风：当前气温 ${temp !== null ? temp + '℃' : '偏低'}${feelsLike !== null ? '、体感 ' + feelsLike + '℃' : ''}，穿防水保暖衣物并缩短涉水时间，湿冷发抖时立即上岸更换干衣。`)
+		safety.push(`低温防风：当前气温 ${temp !== null ? temp + '℃' : '偏低'}${feelsLike !== null ? '、体感 ' + feelsLike + '℃' : ''}，穿防水保暖衣物并避免涉水，湿冷发抖时立即上岸更换干衣。`)
 	}
 	safety.push('通用环境红线：不攀爬湿滑礁石与陡坡，不进入养殖区、航道、泄洪口和未开放禁区；雷雨、大雾、天黑前或身体不适时立即上岸，不冒险跳水、不酒后赶海。')
 	safety.push('受伤处置：不徒手触碰水母、海蛇、毒鲉、芋螺等刺毒生物；被蜇伤、刺伤或割伤后立即上岸，不采用不明偏方，尽快就医，出现呼吸困难、剧痛或意识异常立即拨打 120。')
@@ -821,13 +957,13 @@ async function generateTideChecklist(input = {}) {
 	]
 
 	const weatherLine = now
-		? `${weatherText || '天气实况'}，气温 ${temp !== null ? temp + '℃' : '资料暂缺'}（体感 ${feelsLike !== null ? feelsLike + '℃' : '资料暂缺'}），${windDir || '风向资料暂缺'} ${windScale || '风力资料暂缺'}级，湿度 ${now.humidity || '资料暂缺'}%，能见度 ${now.vis || '资料暂缺'}km`
+		? `${weatherText || '天气实况'}，气温 ${temp !== null ? temp + '℃' : '资料暂缺'}（体感 ${feelsLike !== null ? feelsLike + '℃' : '资料暂缺'}），${windDir || '风向资料暂缺'} ${windScaleText || '风力资料暂缺'}，湿度 ${now.humidity || '资料暂缺'}%，能见度 ${now.vis || '资料暂缺'}km`
 		: '暂未获取到实时天气（海况服务降级，不编造气温或风力；请先核实当地官方预报再出行）'
 	const tideLine = tideKnown
 		? `${stationName}站：${tableText || '潮汐表暂缺'}`
 		: `暂不可用${tide.reason ? '（' + tide.reason + '）' : ''}，不编造潮位`
 	const windowLine = tideKnown
-		? `${inLowWindow ? '当前处于干潮前后安全窗口附近；' : ''}${lowEvent ? '最近干潮 ' + lowEvent.time : '干潮时刻待核实'}${highEvent ? '，下次满潮 ' + highEvent.time : ''}`
+		? `${inLowWindow ? '当前处于干潮前后时段；' : ''}${lowEvent ? '最近干潮 ' + lowEvent.time : '干潮时刻待核实'}${highEvent ? '，下次满潮 ' + highEvent.time : ''}`
 		: '潮汐窗口未知'
 	const promptText = [
 		`【赶海安全与装备清单工具返回 · ${displayName}】（结合实时风力、气温、预警与潮汐状态）`,
@@ -835,8 +971,8 @@ async function generateTideChecklist(input = {}) {
 		`- 海洋潮汐：${tideLine}`,
 		`- 潮汐窗口：${windowLine}`,
 		`- 赶海适宜度：${suit.label || '海况数据暂缺'}${suit.summary ? '——' + suit.summary : ''}`,
-		`- 生效气象预警：${warnings.length ? warningSummary : (now ? '当前接口未返回生效预警，仍须以当地气象台最新发布为准' : '海况服务降级，预警状态未知')}`,
-		`- 综合风险判定：${riskLabel}`,
+		`- 生效气象预警：${snapshot.warningLine}`,
+		`- 综合风险判定：${riskGuidance}`,
 		'',
 		'一、行前装备清单',
 		...gear.map((item, index) => `${index + 1}. ${item}`),
@@ -847,22 +983,22 @@ async function generateTideChecklist(input = {}) {
 		'三、生态保护与禁捕红线',
 		...redlines.map((item, index) => `${index + 1}. ${item}`),
 		'',
-		'【回答要求】请严格依据以上实时气温、风力、潮汐与预警逐项给出分点清单，优先强调停止/谨慎判定与撤离时机；实时数据缺失的部分必须明确告知未知，绝不编造数值、潮位或预警。并提醒用户可点击下方观察点卡片查看详情与打卡。'
+		'【回答要求】请严格依据以上实时气温、风力、潮汐与预警逐项给出分点清单，优先强调停止/谨慎判定与撤离时机；实时数据缺失的部分必须明确告知未知，绝不编造数值、潮位或预警。潮时仅作参考，严禁据此承诺下滩安全。' + actionGuidance
 	].join('\n')
 	const summary = [
 		displayName,
-		now ? `${weatherText || '实时天气'} ${temp !== null ? temp + '℃' : ''} ${windDir}${windScale}级`.replace(/\s+/g, ' ').trim() : '实时海况暂缺',
-		tideKnown ? [lowEvent ? `干潮 ${lowEvent.time}` : '', highEvent ? `满潮 ${highEvent.time}` : ''].filter(Boolean).join(' / ') || '潮汐已查' : '潮汐暂缺',
-		riskLabel
+		now ? `${weatherText || '实时天气'} ${temp !== null ? temp + '℃' : ''} ${windText}`.replace(/\s+/g, ' ').trim() : '实时海况暂缺',
+		tideKnown ? [lowTideSummary(risk, lowEvent), highEvent ? `满潮 ${highEvent.time}` : ''].filter(Boolean).join(' / ') || '潮汐已查' : '潮汐暂缺',
+		riskLevel === 'unknown' && !riskLabel.includes('海况未知') ? `海况未知 · ${riskLabel}` : riskLabel
 	].filter(Boolean).join(' · ')
 	return {
 		ok: true,
 		cached: Boolean(base.cached),
-		degraded: Boolean(snapshot.sourceDegraded || !now || !tideKnown),
+		degraded: Boolean(snapshot.sourceDegraded || !risk.weatherKnown || !tideKnown || riskLevel === 'unknown'),
 		riskLevel,
 		summary,
 		promptText,
-		actions: base.actions || [],
+		actions: base.actions,
 		checklist: { gear, safety, redlines },
 		conditions: {
 			location: displayName,
@@ -1257,6 +1393,13 @@ function listSpotNames() {
 module.exports = {
 	SAFE_APP_ROUTES,
 	QUICK_COASTAL_PLACES,
+	normalizeCoastalRiskLevel,
+	isRestrictedCoastalRisk,
+	selectCoastalRiskLevel,
+	isRiskyCoastalAction,
+	gateCoastalActionsByRisk,
+	deriveCoastalRiskLevel,
+	parseWindScaleMax,
 	sanitizeClientAction,
 	dedupeActions,
 	searchSpeciesAndGuides,

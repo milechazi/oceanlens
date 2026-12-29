@@ -210,8 +210,7 @@ export async function fetchProviderModels({ baseUrl = '', apiKey = '', protocol 
 			url: '/ai/provider-models',
 			method: 'POST',
 			data: { baseUrl, apiKey, protocol },
-			timeout: 15000,
-			auth: false
+			timeout: 15000
 		})
 		if (res && Array.isArray(res.models)) return res
 		if (res && res.data && Array.isArray(res.data.models)) return res.data
@@ -237,8 +236,7 @@ export async function testProviderConnection({ baseUrl = '', apiKey = '', protoc
 			url: '/ai/provider-test',
 			method: 'POST',
 			data: { baseUrl, apiKey, protocol, model },
-			timeout: 15000,
-			auth: false
+			timeout: 15000
 		})
 		return res
 	} catch (err) {

@@ -200,6 +200,16 @@ async function users(req, res, ctx) {
 	sendOk(res, result)
 }
 
+async function userDetail(req, res, ctx) {
+	requireAdmin(req)
+	const userId = String(ctx.params.id || '').trim()
+	const user = userId ? db.usersRepo.getUserDetailAdmin(userId) : null
+	if (!user) {
+		throw new HttpError(404, '未找到该用户', 404)
+	}
+	sendOk(res, { user })
+}
+
 async function updateUserStatus(req, res, ctx) {
 	requireAdmin(req)
 	const userId = String(ctx.params.id || '').trim()
@@ -266,6 +276,7 @@ module.exports = {
 	feedbacks,
 	updateFeedback,
 	users,
+	userDetail,
 	updateUserStatus,
 	invites,
 	telemetry,

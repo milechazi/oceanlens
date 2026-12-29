@@ -1,6 +1,7 @@
 const config = require('../config')
 const crypto = require('node:crypto')
 const rate = require('../core/rate-limit')
+const { assertCurrentAccount, trackAccountSession } = require('../core/account-sessions')
 const llm = require('../clients/llm')
 const baidu = require('../clients/baidu')
 const speciesKb = require('../services/species-kb')
@@ -11,7 +12,7 @@ const ecoScene = require('../services/eco-scene')
 const agentRunner = require('../services/agent/runner')
 const chatLogsRepo = require('../repositories/chat-logs')
 const { clientIp, readBody, sendOk, logInfo } = require('../core/http')
-const { optionalUser, requireUser, getDeviceId } = require('../core/auth')
+const { optionalActiveUser, requireUser, getDeviceId } = require('../core/auth')
 const { CODES, HttpError } = require('../core/errors')
 const { asString } = require('../core/validate')
 
@@ -179,6 +180,19 @@ function guardProvider(req) {
 	return { user: user, sessionSeed: user.id }
 }
 
+// 只绑定登录账号。即使上游忽略取消，注销后也不能把迟到结果交给调用方。
+async function withAccountTask(user, run) {
+	if (!user) return run()
+	const controller = new AbortController()
+	const release = trackAccountSession(user.id, () => controller.abort())
+	try {
+		return await run(controller.signal)
+	} finally {
+		release()
+		if (controller.signal.aborted) assertCurrentAccount(user)
+	}
+}
+
 async function models(req, res) {
 	sendOk(res, llm.catalog())
 }
@@ -186,6 +200,17 @@ async function models(req, res) {
 async function chat(req, res) {
 	const actor = guard(req, 'chat')
 	const body = await readBody(req, CHAT_BODY_LIMIT)
+	assertCurrentAccount(actor.user)
+	const controller = new AbortController()
+	const release = trackAccountSession(actor.user.id, () => controller.abort())
+	try {
+		await runChat(req, res, actor, body, controller)
+	} finally {
+		release()
+	}
+}
+
+async function runChat(req, res, actor, body, controller) {
 	const messages = readMessages(body.messages)
 	const options = readOptions(body.options)
 	const customProvider = readCustomProvider(body.customProvider)
@@ -209,7 +234,6 @@ async function chat(req, res) {
 	}
 
 	// 停止生成：客户端断开时中断上游与工具请求，避免白烧 token。
-	const controller = new AbortController()
 	let clientClosed = false
 	res.on('close', () => {
 		if (res.writableEnded) return
@@ -238,6 +262,8 @@ async function chat(req, res) {
 	const kbText = enableRag ? speciesKb.buildKnowledgePrompt(mentioned) : ''
 	const spotGuideRag = enableRag ? ecoScene.buildSpotGuideRagPrompt(userTexts.join('\n'), 4) : ''
 	const sceneCtx = await ecoScene.buildAiSceneContext(rawGeoContext)
+	assertCurrentAccount(actor.user)
+	if (clientClosed) return
 	const preflight = enableTools
 		? await agentRunner.runAgentPreflight({
 			userQuestion,
@@ -247,6 +273,7 @@ async function chat(req, res) {
 			signal: controller.signal
 		})
 		: { toolTrace: [], extraKnowledge: '', extraRefs: [], sources: [], actions: [], usedWeb: false }
+	assertCurrentAccount(actor.user)
 	if (clientClosed) return
 
 	const knowledge = [sceneCtx.promptText, spotGuideRag, kbText, preflight.extraKnowledge].filter(Boolean).join('\n\n')
@@ -293,6 +320,7 @@ async function chat(req, res) {
 			options: llmOptions,
 			enableRag: false
 		})
+		assertCurrentAccount(actor.user)
 		telemetry.logLlmCall({
 			kind: 'chat_http',
 			userId: actor.user.id,
@@ -333,6 +361,7 @@ async function chat(req, res) {
 		}
 		sendOk(res, payload)
 	} catch (error) {
+		assertCurrentAccount(actor.user)
 		const aborted = clientClosed || (error && error.code === 'CLIENT_ABORT')
 		telemetry.logLlmCall({
 			kind: 'chat_http',
@@ -368,8 +397,9 @@ async function chat(req, res) {
 
 /** POST /api/ai/provider-models：用自定义 Key 拉取远端模型列表。 */
 async function providerModels(req, res) {
-	guardProvider(req)
+	const actor = guardProvider(req)
 	const body = await readBody(req)
+	assertCurrentAccount(actor.user)
 	const baseUrl = asString(body.baseUrl).trim()
 	const apiKey = asString(body.apiKey).trim()
 	const protocol = asString(body.protocol).trim() || 'openai'
@@ -384,7 +414,9 @@ async function providerModels(req, res) {
 		throw new HttpError(CODES.PARAM, 'protocol 只支持 openai 或 anthropic', 400)
 	}
 
-	const result = await llm.listProviderModels({ baseUrl, apiKey, protocol })
+	const result = await withAccountTask(actor.user, signal =>
+		llm.listProviderModels({ baseUrl, apiKey, protocol, signal }))
+	assertCurrentAccount(actor.user)
 	sendOk(res, { models: result.models })
 }
 
@@ -392,6 +424,7 @@ async function providerModels(req, res) {
 async function providerTest(req, res) {
 	const actor = guardProvider(req)
 	const body = await readBody(req)
+	assertCurrentAccount(actor.user)
 	const baseUrl = asString(body.baseUrl).trim()
 	const apiKey = asString(body.apiKey).trim()
 	const protocol = asString(body.protocol).trim() || 'openai'
@@ -407,13 +440,11 @@ async function providerTest(req, res) {
 	const startedAt = Date.now()
 	const isCustom = Boolean(baseUrl)
 	try {
-		const result = await llm.testProvider({
-			baseUrl,
-			apiKey,
-			protocol,
-			model,
+		const result = await withAccountTask(actor.user, signal => llm.testProvider({
+			baseUrl, apiKey, protocol, model, signal,
 			sessionSeed: actor.sessionSeed
-		})
+		}))
+		assertCurrentAccount(actor.user)
 		telemetry.logLlmCall({
 			kind: 'provider_test',
 			userId: actor.user.id,
@@ -437,6 +468,7 @@ async function providerTest(req, res) {
 			replyPreview: result.replyPreview
 		})
 	} catch (error) {
+		assertCurrentAccount(actor.user)
 		telemetry.logLlmCall({
 			kind: 'provider_test',
 			userId: actor.user.id,
@@ -453,6 +485,7 @@ async function providerTest(req, res) {
 async function identify(req, res) {
 	const actor = guard(req, 'identify')
 	const body = await readBody(req, IDENTIFY_BODY_LIMIT)
+	assertCurrentAccount(actor.user)
 
 	const image = stripDataPrefix(body.image).replace(/\s+/g, '')
 	if (!image) {
@@ -474,15 +507,20 @@ async function identify(req, res) {
 		throw new HttpError(415, '文件内容与图片格式不符', 415)
 	}
 
+	return withAccountTask(actor.user, signal => runIdentify(res, actor, body, image, signal))
+}
+
+async function runIdentify(res, actor, body, image, signal) {
 	const startedAt = Date.now()
 	const identifyScene = await ecoScene.prepareIdentifyScene(body.geoContext || body.geo_context)
+	assertCurrentAccount(actor.user)
 	let out
 	try {
-		out = await baidu.identifyWithMeta(
-			image,
-			identifyScene ? { geoHint: identifyScene.geoHint, cacheScope: identifyScene.cacheScope } : {}
-		)
+		out = await baidu.identifyWithMeta(image, {
+			signal, geoHint: identifyScene?.geoHint, cacheScope: identifyScene?.cacheScope
+		})
 	} catch (error) {
+		assertCurrentAccount(actor.user)
 		telemetry.logAiCall({
 			kind: 'identify',
 			userId: actor.user.id,
@@ -496,6 +534,7 @@ async function identify(req, res) {
 		throw error
 	}
 
+	assertCurrentAccount(actor.user)
 	const results = out.results
 	const meta = out.meta || {}
 	const rawMatchedResults = results.map((item) => {
@@ -534,6 +573,7 @@ const TTS_TEXT_MAX = 300
  * 游客与登录用户都能用，按用户 / IP 每分钟 30 次；超出 300 字自动截断。
  */
 async function ttsAudio(req, res, ctx) {
+	const user = optionalActiveUser(req)
 	let raw = ''
 	if (req.method === 'POST') {
 		const body = await readBody(req)
@@ -549,9 +589,9 @@ async function ttsAudio(req, res, ctx) {
 	}
 	const clipped = chars.slice(0, TTS_TEXT_MAX).join('')
 
-	const user = optionalUser(req)
+	assertCurrentAccount(user)
 	const ip = clientIp(req)
-	const key = 'tts:' + (user ? user.id : ip)
+	const key = user ? 'tts:' + user.id : 'tts-ip:' + ip
 	if (rate.tooMany(key, TTS_LIMIT, RATE_WINDOW)) {
 		throw new HttpError(CODES.RATE_LIMIT, '语音播报太频繁，请稍后再试', 429)
 	}
@@ -560,8 +600,9 @@ async function ttsAudio(req, res, ctx) {
 	const startedAt = Date.now()
 	let synthesized
 	try {
-		synthesized = await tts.synthesizeWithMeta(clipped)
+		synthesized = await withAccountTask(user, signal => tts.synthesizeWithMeta(clipped, signal))
 	} catch (error) {
+		assertCurrentAccount(user)
 		telemetry.logAiCall({
 			kind: 'tts',
 			userId: user ? user.id : '',
@@ -574,6 +615,7 @@ async function ttsAudio(req, res, ctx) {
 		})
 		throw error
 	}
+	assertCurrentAccount(user)
 	const buffer = synthesized.buffer
 	const meta = synthesized.meta || {}
 	telemetry.logAiCall({

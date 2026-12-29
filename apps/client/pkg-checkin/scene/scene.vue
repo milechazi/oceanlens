@@ -17,8 +17,11 @@
 					</view>
 					<text class="loc-sub">{{ formattedSubLocation }}</text>
 				</view>
+				<view class="loc-actions">
 				<view class="loc-gps-btn" :class="{ busy: locationStore.locating }" @click="handleGpsLocate">
 					<text>{{ locationStore.locating ? '定位中…' : '🎯 重新定位' }}</text>
+				</view>
+				<text class="loc-switch" @click="showPicker = !showPicker">{{ showPicker ? '收起地点 ▴' : '切换地点 ▾' }}</text>
 				</view>
 			</view>
 
@@ -26,6 +29,7 @@
 				<text class="gps-notice-text">💡 {{ locationStore.gpsTip }}</text>
 			</view>
 
+			<view v-if="showPicker">
 			<!-- 搜索任意沿海城市或观海地标 -->
 			<view class="search-bar">
 				<image class="search-icon" src="/static/icons/search.svg" mode="aspectFit"></image>
@@ -83,6 +87,7 @@
 					</view>
 				</view>
 			</scroll-view>
+			</view>
 		</view>
 
 		<!-- 气象灾害预警横幅（仅当上游返回真实预警时展示） -->
@@ -104,7 +109,7 @@
 						<text class="sea-temp">{{ weatherNow.temp }}°</text>
 						<view class="sea-meta">
 							<text class="sea-cond">{{ weatherNow.text }} · 体感 {{ weatherNow.feelsLike }}℃</text>
-							<text class="sea-wind">{{ weatherNow.windDir }} {{ weatherNow.windScale }}级 · 湿度 {{ weatherNow.humidity }}% · 能见度 {{ weatherNow.vis }}km</text>
+							<text class="sea-wind">{{ weatherNow.windDir }} {{ weatherNow.windScale }}级</text>
 						</view>
 					</view>
 					<view class="sea-temp-block" v-else>
@@ -122,9 +127,6 @@
 				<view class="suit-box" v-if="suitability">
 					<view class="suit-label">{{ suitability.label }}</view>
 					<text class="suit-summary">{{ suitability.summary }}</text>
-					<view class="suit-tips" v-if="suitability.tips && suitability.tips.length">
-						<text class="suit-tip" v-for="(tip, ti) in suitability.tips" :key="ti">· {{ tip }}</text>
-					</view>
 				</view>
 
 				<!-- 日出日落 + 干潮/满潮速览 -->
@@ -134,15 +136,22 @@
 						<text class="q-val">{{ nextLowTideText }}</text>
 					</view>
 					<view class="q-cell">
-						<text class="q-label">最近满潮</text>
-						<text class="q-val">{{ nextHighTideText }}</text>
-					</view>
-					<view class="q-cell">
-						<text class="q-label">日出 / 日落</text>
-						<text class="q-val">{{ sunText }}</text>
+						<text class="q-label">日落</text>
+						<text class="q-val">{{ sunsetText }}</text>
 					</view>
 				</view>
 
+				<view class="detail-toggle" @click="showDetail = !showDetail">
+					<text>{{ showDetail ? '收起详细数据 ▴' : '详细数据 ▾' }}</text>
+				</view>
+				<view v-if="showDetail">
+				<view class="detail-lines">
+					<text class="detail-line" v-if="weatherNow">湿度 {{ weatherNow.humidity }}% · 能见度 {{ weatherNow.vis }}km</text>
+					<text class="detail-line">最近满潮 {{ nextHighTideText }} · 日出 / 日落 {{ sunText }}</text>
+				</view>
+					<view class="suit-tips" v-if="suitability && suitability.tips && suitability.tips.length">
+						<text class="suit-tip" v-for="(tip, ti) in suitability.tips" :key="ti">· {{ tip }}</text>
+					</view>
 				<!-- 未来逐小时简要预报 -->
 				<scroll-view class="hourly-scroll" scroll-x enable-flex :show-scrollbar="false" v-if="hourly24.length">
 					<view class="hourly-row">
@@ -174,6 +183,7 @@
 						<text>{{ tideDegradedText }}</text>
 					</view>
 				</view>
+				</view>
 			</view>
 		</view>
 
@@ -184,14 +194,12 @@
 					<text class="link-emoji">📷</text>
 					<view class="link-text-wrap">
 						<text class="link-title">结合此地海况识图</text>
-						<text class="link-sub">优先校准本海域常见物种</text>
 					</view>
 				</view>
 				<view class="link-btn chat" @click="goChatWithScene">
 					<text class="link-emoji">🐬</text>
 					<view class="link-text-wrap">
 						<text class="link-title">结合海况问 AI</text>
-						<text class="link-sub">自动感知位置与风力潮汐</text>
 					</view>
 				</view>
 			</view>
@@ -433,6 +441,8 @@
 		data() {
 			return {
 				searchKeyword: '',
+				showPicker: false,
+				showDetail: false,
 				searching: false,
 				searchDone: false,
 				searchResults: [],
@@ -455,6 +465,10 @@
 			}
 		},
 		computed: {
+			/** 主卡只放日落：从“日出 / 日落”文本里取后半段 */
+			sunsetText() {
+				return String(this.sunText).split('/').pop().trim()
+			},
 			presets() {
 				return this.locationStore.presets
 			},
@@ -731,6 +745,8 @@
 				if (res.ok) {
 					uni.showToast({ title: '已定位并刷新周边海况', icon: 'success' })
 				} else {
+					// 定位失败时展开地点列表，方便手动选点
+					this.showPicker = true
 					uni.showToast({ title: res.reason || '定位失败，已保留当前观测点', icon: 'none', duration: 2500 })
 				}
 			},
@@ -739,6 +755,7 @@
 					Math.abs(Number(this.locationStore.lng) - preset.lng) < 0.005
 			},
 			async selectPreset(preset) {
+				this.showPicker = false
 				this.selectedPoi = null
 				this.routeSummary = ''
 				await this.locationStore.selectLocation({
@@ -811,6 +828,7 @@
 				this.searchResults = []
 			},
 			async pickSearchItem(item) {
+				this.showPicker = false
 				this.clearSearch()
 				this.selectedPoi = null
 				this.routeSummary = ''
@@ -1264,10 +1282,15 @@
 	.suit-tips { margin-top: 10rpx; display: flex; flex-direction: column; gap: 6rpx; }
 	.suit-tip { font-size: 21rpx; line-height: 1.5; color: #BAE6FD; }
 
+	.loc-actions { display: flex; flex-direction: column; align-items: center; flex-shrink: 0; }
+	.loc-switch { padding: 16rpx 12rpx 0; font-size: 24rpx; color: #0f7c8c; }
+	.detail-toggle { margin-top: 20rpx; padding: 18rpx 0; text-align: center; font-size: 26rpx; color: rgba(255, 255, 255, 0.85); }
+	.detail-line { display: block; font-size: 24rpx; line-height: 1.8; color: rgba(255, 255, 255, 0.8); }
+
 	.quick-grid {
 		margin-top: 16rpx;
 		display: grid;
-		grid-template-columns: repeat(3, 1fr);
+		grid-template-columns: repeat(2, 1fr);
 		gap: 10rpx;
 	}
 	.q-cell {

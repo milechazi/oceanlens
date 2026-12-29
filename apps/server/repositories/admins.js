@@ -35,14 +35,17 @@ function countAdmins() {
 }
 
 /**
- * 若 admins 表为空，自动将 config.ADMIN_USER / config.ADMIN_PASS 以 scrypt 随机盐哈希写入为默认管理员。
+ * 若 admins 表为空，使用已配置的 ADMIN_USER / ADMIN_PASS 以 scrypt 随机盐哈希创建管理员。缺少 ADMIN_PASS 时拒绝初始化。
  */
 function ensureDefaultAdmin() {
 	const db = getDb()
 	if (countAdmins() > 0) return null
 
 	const username = String(config.ADMIN_USER || 'admin').trim() || 'admin'
-	const rawPass = String(config.ADMIN_PASS || 'OceanAdmin@2026')
+	const rawPass = String(config.ADMIN_PASS || '').trim()
+	if (!rawPass) {
+		throw new Error('ADMIN_PASS must be configured before creating the first administrator')
+	}
 	const { salt, hash } = hashPassword(rawPass)
 	const now = Date.now()
 

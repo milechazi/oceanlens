@@ -11,125 +11,36 @@
  *    BOCHA_API_KEY 或 TAVILY_API_KEY 自动升级为商业联网搜索；上游不可达时明确返回 degraded。
  */
 const dns = require('node:dns').promises
-const net = require('node:net')
+const { publicUrl, publicRequest, resolvePublic, isPrivateIp, PublicUrlError } = require('../../core/public-request')
 const config = require('../../config')
 const { createTtlCache } = require('../../core/ttl-cache')
-const { logWarn } = require('../../core/http')
+const { logError } = require('../../core/http')
 
 const USER_AGENT = 'OceanLensAgent/4.0 (+https://github.com/milechazi/oceanlens)'
 const MAX_FETCH_BYTES = 512 * 1024
-const MAX_REDIRECTS = 2
 const SEARCH_CACHE_TTL_MS = 10 * 60 * 1000
 const PAGE_CACHE_TTL_MS = 15 * 60 * 1000
 
 const searchCache = createTtlCache({ maxEntries: 160 })
 const pageCache = createTtlCache({ maxEntries: 80 })
 
-/** 判断单个 IPv4 或 IPv6 地址是否属于内网/保留/不可公网访问网段 */
-function isPrivateIp(rawIp) {
-	const ip = String(rawIp || '').trim().toLowerCase().replace(/^\[|\]$/g, '')
-	if (!ip) return true
-
-	// 处理 IPv4-mapped IPv6（如 ::ffff:127.0.0.1 或 ::ffff:7f00:1）
-	const mappedDot = ip.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/)
-	if (mappedDot) return isPrivateIp(mappedDot[1])
-	const mappedHex = ip.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/)
-	if (mappedHex) {
-		const hi = parseInt(mappedHex[1], 16)
-		const lo = parseInt(mappedHex[2], 16)
-		return isPrivateIp(`${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`)
-	}
-
-	const ver = net.isIP(ip)
-	if (ver === 4) {
-		const parts = ip.split('.').map(Number)
-		if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true
-		const [a, b] = parts
-		if (a === 0) return true // 0.0.0.0/8
-		if (a === 10) return true // 10.0.0.0/8
-		if (a === 100 && b >= 64 && b <= 127) return true // CGNAT 100.64.0.0/10
-		if (a === 127) return true // Loopback 127.0.0.0/8
-		if (a === 169 && b === 254) return true // Link-local & Cloud Metadata 169.254.0.0/16
-		if (a === 172 && b >= 16 && b <= 31) return true // 172.16.0.0/12
-		if (a === 192 && b === 168) return true // 192.168.0.0/16
-		if (a === 192 && b === 0 && (parts[2] === 0 || parts[2] === 2)) return true
-		if (a === 198 && (b === 18 || b === 19)) return true // Benchmark 198.18.0.0/15
-		if (a >= 224) return true // Multicast / Reserved
-		return false
-	}
-
-	if (ver === 6) {
-		if (ip === '::' || ip === '::1') return true
-		if (/^(fc|fd|fe[89ab]|ff)/i.test(ip)) return true // ULA / Link-local / Multicast
-		return false
-	}
-
-	return true
-}
-
-/**
- * 同步结构校验：检查外部 URL 协议、端口与主机名是否满足公网安全基线。
- * @returns {{ ok: boolean, url?: URL, domain?: string, reason?: string }}
- */
 function validatePublicHttpsUrlSyntax(rawUrl) {
-	const text = String(rawUrl || '').trim()
-	if (!text || text.length > 1024) {
-		return { ok: false, reason: 'URL 为空或超出长度限制' }
-	}
-	let parsed
 	try {
-		parsed = new URL(text)
-	} catch (e) {
-		return { ok: false, reason: 'URL 格式非法' }
+		return { ok: true, ...publicUrl(rawUrl) }
+	} catch (error) {
+		return { ok: false, reason: error.message }
 	}
-	if (parsed.protocol !== 'https:') {
-		return { ok: false, reason: '出于安全限制，仅允许访问 https:// 外部链接' }
-	}
-	if (parsed.username || parsed.password) {
-		return { ok: false, reason: '不允许携带内嵌凭据的 URL' }
-	}
-	if (parsed.port && parsed.port !== '443') {
-		return { ok: false, reason: '仅允许访问标准 HTTPS 443 端口' }
-	}
-	const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '')
-	if (!host || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) {
-		return { ok: false, reason: '禁止访问本地或内网域名' }
-	}
-	if (net.isIP(host) && isPrivateIp(host)) {
-		return { ok: false, reason: '禁止访问内网、环回或云元数据 IP 地址' }
-	}
-	return { ok: true, url: parsed, domain: host }
 }
 
-/**
- * 完整防 SSRF 校验（含 DNS 解析全记录审查），防止 DNS 重绑定或私网域名绕过。
- */
 async function validateSafePublicUrl(rawUrl, lookupFn = dns.lookup) {
 	const syntax = validatePublicHttpsUrlSyntax(rawUrl)
 	if (!syntax.ok) return syntax
-
-	const host = syntax.domain
-	if (net.isIP(host)) {
-		return isPrivateIp(host)
-			? { ok: false, reason: '禁止访问内网或保留 IP 地址' }
-			: syntax
-	}
-
-	let records
 	try {
-		records = await lookupFn(host, { all: true })
-	} catch (e) {
-		return { ok: false, reason: '目标域名 DNS 解析失败' }
+		await resolvePublic(syntax.domain, lookupFn)
+		return syntax
+	} catch (error) {
+		return { ok: false, reason: error.message }
 	}
-	if (!Array.isArray(records) || !records.length) {
-		return { ok: false, reason: '目标域名无有效解析记录' }
-	}
-	for (const rec of records) {
-		if (!rec || isPrivateIp(rec.address)) {
-			return { ok: false, reason: '目标域名解析至受限内网地址，已拦截（SSRF 防护）' }
-		}
-	}
-	return syntax
 }
 
 function stripHtmlTags(rawHtml) {
@@ -193,11 +104,13 @@ async function readLimitedText(res, maxBytes = MAX_FETCH_BYTES) {
 async function fetchJsonSafe(url, opts = {}, timeoutMs = 6500, signal) {
 	const tSig = AbortSignal.timeout(timeoutMs)
 	const merged = signal ? AbortSignal.any([signal, tSig]) : tSig
-	const res = await fetch(url, Object.assign({
-		headers: Object.assign({ 'User-Agent': USER_AGENT, Accept: 'application/json' }, opts.headers || {}),
+	const { response: res } = await publicRequest(url, {
+		...opts,
+		headers: { 'User-Agent': USER_AGENT, Accept: 'application/json', ...opts.headers },
 		signal: merged
-	}, opts, { headers: Object.assign({ 'User-Agent': USER_AGENT, Accept: 'application/json' }, opts.headers || {}), signal: merged }))
+	})
 	if (!res.ok) {
+		await res.body?.cancel()
 		throw new Error(`HTTP ${res.status}`)
 	}
 	return res.json()
@@ -297,6 +210,7 @@ async function searchBaiduBaike(query, limit, timeoutMs, signal) {
 			source: '百度百科'
 		}
 	}))
+	if (settled.every(item => item.status === 'rejected')) throw new Error('百度百科请求失败')
 	const out = []
 	const seen = new Set()
 	for (const r of settled) {
@@ -426,6 +340,7 @@ async function webSearch(rawQuery, { limit = 4, signal } = {}) {
 	const cacheKey = `ws:${safeLimit}:${query.toLowerCase()}`
 
 	const { value, cacheHit } = await searchCache.getOrFetch(cacheKey, SEARCH_CACHE_TTL_MS, async () => {
+		let commercialFailure = ''
 		// 1. 若配置了商业中文/全球搜索 Key，优先调用
 		if (config.BOCHA_API_KEY) {
 			try {
@@ -433,18 +348,20 @@ async function webSearch(rawQuery, { limit = 4, signal } = {}) {
 				if (rows.length) {
 					return { ok: true, provider: 'bocha', degraded: false, reason: '', results: rows }
 				}
-			} catch (err) {
-				logWarn('[agent/web] Bocha search failed, falling back to public open APIs:', err.message)
+			} catch {
+				commercialFailure = '商业搜索请求失败，'
+				logError('[agent/web] Bocha search failed')
 			}
 		}
 		if (config.TAVILY_API_KEY) {
 			try {
 				const rows = await searchTavily(query, safeLimit, timeoutMs, signal)
 				if (rows.length) {
-					return { ok: true, provider: 'tavily', degraded: false, reason: '', results: rows }
+					return { ok: true, provider: 'tavily', degraded: Boolean(commercialFailure), reason: commercialFailure && commercialFailure + '已切换至 Tavily', results: rows }
 				}
-			} catch (err) {
-				logWarn('[agent/web] Tavily search failed, falling back to public open APIs:', err.message)
+			} catch {
+				commercialFailure = '商业搜索请求失败，'
+				logError('[agent/web] Tavily search failed')
 			}
 		}
 
@@ -477,18 +394,18 @@ async function webSearch(rawQuery, { limit = 4, signal } = {}) {
 			return {
 				ok: anySucceeded,
 				provider: 'public-open-science',
-				degraded: !anySucceeded,
-				reason: anySucceeded
+				degraded: Boolean(commercialFailure) || !anySucceeded,
+				reason: commercialFailure + (anySucceeded
 					? '公开百科与生物库未检出精确匹配条目'
-					: '外部公开检索源网络受限或超时，已安全降级为本地知识库回答',
+					: '外部公开检索源网络受限或超时，已安全降级为本地知识库回答'),
 				results: []
 			}
 		}
 		return {
 			ok: true,
 			provider: 'public-open-science',
-			degraded: false,
-			reason: '',
+			degraded: Boolean(commercialFailure),
+			reason: commercialFailure && commercialFailure + '已切换至公开检索源',
 			results: merged
 		}
 	}, { shouldCache: (v) => Boolean(v && v.ok && !v.degraded) })
@@ -503,7 +420,7 @@ async function fetchWebpageSummary(rawUrl, { signal, lookupFn = dns.lookup } = {
 	if (!config.AGENT_WEB_SEARCH_ENABLED) {
 		return { ok: false, degraded: true, reason: '外部联网功能已关闭', title: '', url: '', domain: '', summary: '' }
 	}
-	const initialCheck = await validateSafePublicUrl(rawUrl, lookupFn)
+	const initialCheck = validatePublicHttpsUrlSyntax(rawUrl)
 	if (!initialCheck.ok) {
 		return { ok: false, degraded: true, reason: initialCheck.reason, title: '', url: '', domain: '', summary: '' }
 	}
@@ -515,41 +432,24 @@ async function fetchWebpageSummary(rawUrl, { signal, lookupFn = dns.lookup } = {
 		const timeoutMs = Math.min(config.AGENT_TOOL_TIMEOUT_MS || 7000, 6500)
 
 		try {
-			let res = null
-			for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-				const hopCheck = hop === 0 ? initialCheck : await validateSafePublicUrl(currentUrl, lookupFn)
-				if (!hopCheck.ok) {
-					return { ok: false, degraded: true, reason: hopCheck.reason, title: '', url: '', domain: '', summary: '' }
-				}
-				currentUrl = hopCheck.url.href
-				currentDomain = hopCheck.domain
-				const tSig = AbortSignal.timeout(timeoutMs)
-				const merged = signal ? AbortSignal.any([signal, tSig]) : tSig
-				res = await fetch(currentUrl, {
-					method: 'GET',
-					redirect: 'manual',
-					headers: {
-						'User-Agent': USER_AGENT,
-						Accept: 'text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5'
-					},
-					signal: merged
-				})
-				if (res.status >= 300 && res.status < 400) {
-					const loc = res.headers.get('location')
-					if (!loc || hop === MAX_REDIRECTS) {
-						return { ok: false, degraded: true, reason: '外部网页重定向次数过多', title: '', url: currentUrl, domain: currentDomain, summary: '' }
-					}
-					currentUrl = new URL(loc, currentUrl).href
-					continue
-				}
-				break
-			}
+			const timeout = AbortSignal.timeout(timeoutMs)
+			const { response: res, target } = await publicRequest(currentUrl, {
+				method: 'GET',
+				headers: {
+					'User-Agent': USER_AGENT,
+					Accept: 'text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5'
+				},
+				signal: signal ? AbortSignal.any([signal, timeout]) : timeout
+			}, { lookup: lookupFn, allowCrossOrigin: true })
+			currentUrl = target.url.href
+			currentDomain = target.domain
 
-			if (!res || !res.ok) {
+			if (!res.ok) {
+				await res.body?.cancel()
 				return {
 					ok: false,
 					degraded: true,
-					reason: `外部网页返回 HTTP ${res ? res.status : 'unknown'}`,
+					reason: `外部网页返回 HTTP ${res.status}`,
 					title: '',
 					url: currentUrl,
 					domain: currentDomain,
@@ -559,6 +459,7 @@ async function fetchWebpageSummary(rawUrl, { signal, lookupFn = dns.lookup } = {
 
 			const ct = String(res.headers.get('content-type') || '').toLowerCase()
 			if (ct && !/text\/html|text\/plain|application\/xhtml|application\/json/.test(ct)) {
+				await res.body?.cancel()
 				return {
 					ok: false,
 					degraded: true,
@@ -594,10 +495,11 @@ async function fetchWebpageSummary(rawUrl, { signal, lookupFn = dns.lookup } = {
 				summary
 			}
 		} catch (err) {
+			const cause = err instanceof PublicUrlError ? err : err.cause
 			return {
 				ok: false,
 				degraded: true,
-				reason: '读取外部网页超时或网络受限：' + String((err && err.message) || 'unknown'),
+				reason: cause instanceof PublicUrlError ? cause.message : '读取外部网页超时或网络受限',
 				title: '',
 				url: currentUrl,
 				domain: currentDomain,

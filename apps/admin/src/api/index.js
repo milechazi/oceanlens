@@ -101,6 +101,10 @@ export function updateUserStatus(id, status) {
   return request.patch(API.adminUserStatus(id), { status })
 }
 
+export function fetchUserDetail(id) {
+  return request.get(API.adminUserById(id))
+}
+
 export function fetchInvites() {
   return request.get(API.adminInvites)
 }
