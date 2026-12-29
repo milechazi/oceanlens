@@ -1,0 +1,22 @@
+{
+  "speciesId": 3,
+  "speciesName": "中华白海豚",
+  "latinName": "Sousa chinensis",
+  "modelVersion": "v2",
+  "status": "ready",
+  "modelFile": "model.glb",
+  "previewFile": "preview.png",
+  "sourceProject": "chinese-white-dolphin-v2.blend",
+  "fileSize": 342228,
+  "sha256": "EE6E83F238AECACFF24E6ED6D12616B1475562F029AEAEC03B70715AEAAAB29C",
+  "previewFileSize": 766522,
+  "previewSha256": "97F450BBCC1C1073668C759E3F837ABD913A145D3EDE68E47157B9F999F82A90",
+  "sourceNote": "原创 Blender 5.1.2 v2 模型。身体、头部与吻部为连续曲面，包含弧形背鳍、圆润胸鳍和水平尾叶。",
+  "licenseNote": "OceanLens 项目组内部原创展示资产",
+  "createdAt": "2026-12-29",
+  "limits": {
+    "maxFileSizeBytes": 8388608,
+    "targetTriangles": 100000,
+    "maxTextureSize": 2048
+  }
+}
