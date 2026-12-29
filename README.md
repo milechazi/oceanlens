@@ -1,6 +1,8 @@
 # 观海识物（OceanLens）· 潮间带至深海 AI 生态图鉴
 
-> **跨端移动应用开发与综合实训 · 企业级 Monorepo 全栈工程（v4.0.0）**  
+> **课程资料边界（2026-12-28）**：本 README 含历史阶段内容，不能单独作为当前课程验收结论。当前治理登记的唯一稳定输入是 `beta@eea0fb97a4b777900f477417ddd65f9e1db4cee6`，目前只能称为 C1 阶段性课程基线。C1 迁移范围止于 `0003`，签名 APK、真机、同 SHA 构建、回退和恢复证据仍未完整验证。`0004`、WP-04、`0005` 和混合工作区内容不属于 C1 课程包。
+
+> **跨端移动应用开发与综合实训 · 企业级 Monorepo 全栈工程（历史阶段说明）**
 > 三端架构：📱 手机端 `apps/client`（uni-app H5 + Android） ｜ 💻 电脑管理端 `apps/admin`（Vue 3 + Element Plus） ｜ ⚙ 零依赖后端 `apps/server`（Node 24 + 原生 SQLite 16 表）  
 > 核心导航：[CONTRIBUTING.md](CONTRIBUTING.md) ｜ [01 任务看板与分支分工](docs/01-任务看板与分支分工.md) ｜ [02 环境搭建手册](docs/02-环境搭建与三端启动手册.md) ｜ [03 AI 协作规范](docs/03-AI助手协作与开发规范.md) ｜ [04 实训交付手册](docs/04-实训交付手册-05组-观海识物.md)
 
@@ -21,7 +23,7 @@ npm run dev:server
 # 4. 另开终端启动独立 PC 管理后台开发服务（端口 5173）或生产构建
 npm run dev:admin        # 或 npm run build:admin
 
-# 5. 全量自动化测试（39 项）与静态规范门禁
+# 5. 历史阶段曾执行自动化测试与静态规范门禁。当前候选的测试数字必须以同 SHA 证据记录为准，不能把历史数量当作本轮验收结果。
 npm test
 npm run lint
 ```
