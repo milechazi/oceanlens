@@ -30,7 +30,15 @@
 		 * 这一页不重复拼地址，避免两处 origin 规则不一致。
 		 */
 		onLoad(options) {
-			this.viewerUrl = decodeOption(options && options.url)
+			const url = decodeOption(options && options.url)
+			// #ifdef H5
+			// 查看器响应带 X-Frame-Options: DENY，H5 的 iframe 会被拦，整页打开；replace 让返回键直接回详情页
+			if (url) {
+				window.location.replace(url)
+				return
+			}
+			// #endif
+			this.viewerUrl = url
 			const name = decodeOption(options && options.name)
 			if (name && typeof uni !== 'undefined' && uni.setNavigationBarTitle) {
 				uni.setNavigationBarTitle({ title: name + ' · 三维模型' })
