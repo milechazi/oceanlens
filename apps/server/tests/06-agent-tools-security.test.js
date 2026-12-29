@@ -381,7 +381,7 @@ test('v4.1 WP23：compare_species 对单物种缺失或非法参数优雅降级�
 	}
 })
 
-test('v4.1 WP23：generate_tide_checklist 结合实采风力/气温/潮汐生成分项清单与打卡卡片', async (t) => {
+test('v4.1 WP23：generate_tide_checklist 结合实采风力/气温/潮汐生成分项清单，谨慎时只保留查询入口', async (t) => {
 	await startServer(t)
 	speciesKb.refreshIndex()
 	const ecoScene = require('../services/eco-scene')
@@ -444,12 +444,7 @@ test('v4.1 WP23：generate_tide_checklist 结合实采风力/气温/潮汐生成
 	assert.ok(!res.promptText.includes('。。'), '提示词不应出现重复句号')
 	assert.ok(res.checklist.gear.length >= 5 && res.checklist.safety.length >= 4 && res.checklist.redlines.length === 3)
 	assert.ok(res.checklist.gear.some((item) => item.startsWith('防晒防风：') && item.includes('防风外套')))
-	assert.equal(res.actions.length, 3)
-	const checkin = res.actions.find((item) => item.type === 'app_navigate' && item.routeKey === 'spot_detail')
-	assert.ok(checkin, '必须包含观察点打卡入口卡片')
-	assert.equal(checkin.id, 'nav:spot_detail:9')
-	assert.equal(checkin.url, '/pkg-checkin/detail/detail?id=9')
-	assert.ok(res.actions.some((item) => item.type === 'open_nav' && item.gcj02))
+	assert.deepEqual(res.actions.map(item => item.routeKey || item.type), ['sync_scene_location', 'scene'])
 })
 
 test('v4.1 WP23：generate_tide_checklist 在恶劣海况下明确建议取消下滩并强调禁入红线', async (t) => {
@@ -482,7 +477,7 @@ test('v4.1 WP23：generate_tide_checklist 在恶劣海况下明确建议取消�
 		assert.ok(res.promptText.includes(snippet), '恶劣海况清单应包含：' + snippet)
 	}
 	assert.ok(!res.promptText.includes('只在干潮前后安全窗口短时活动'), '停止下滩时不得给出可下滩的矛盾建议')
-	assert.deepEqual(res.actions.map((item) => item.type), ['sync_scene_location'], '危险海况只保留查看/同步海况等非引流动作')
+	assert.deepEqual(res.actions.map(item => item.routeKey || item.type), ['sync_scene_location', 'scene'])
 	assert.ok(!res.actions.some((item) => item.type === 'open_nav'), '危险海况不得返回外部导航引导')
 	assert.ok(!res.actions.some((item) => item.routeKey === 'spot_detail' || item.routeKey === 'spots_list' || item.routeKey === 'checkin_mine'), '危险海况不得返回 GPS 打卡入口')
 	assert.ok(!res.actions.some((item) => appTools.isRiskyCoastalAction(item)), '危险海况不得返回撤离/避难引导动作')
@@ -517,7 +512,7 @@ test('v4.1 WP23：generate_tide_checklist 对缺失海况如实降级且不伪�
 	assert.ok(!/\d+℃/.test(res.promptText), '实时天气缺失时不得出现编造的气温数值')
 	assert.ok(!/\d+级/.test(res.promptText), '实时天气缺失时不得出现编造的风力等级')
 	assert.equal(res.checklist.gear.length >= 5, true)
-	assert.deepEqual(res.actions.map((item) => item.type), ['sync_scene_location'], '未知海况只保留查看/同步海况等非引流动作')
+	assert.deepEqual(res.actions.map(item => item.routeKey || item.type), ['sync_scene_location', 'scene'])
 	assert.ok(!res.actions.some((item) => item.type === 'open_nav' || item.routeKey === 'spot_detail'), '未知海况不得返回导航或 GPS 打卡入口')
 	assert.ok(!res.promptText.includes('可点击下方观察点卡片'), '未知海况回答要求不得再引导点击已被门禁收回的卡片')
 
@@ -544,10 +539,11 @@ test('v4.1 WP23：generate_tide_checklist 对缺失海况如实降级且不伪�
 	assert.match(tooLong.summary, /最长 40 字/)
 })
 
-test('v4.3 海况动作门禁：危险/未知不放行，正常与 caution 不误伤，风险状态和安全文案保留', async (t) => {
+test('v4.3 海况动作门禁：危险/未知不放行，谨慎只读，白天窗口允许现场动作，风险状态和安全文案保留', async (t) => {
 	await startServer(t)
 	speciesKb.refreshIndex()
 	const ecoScene = require('../services/eco-scene')
+	t.mock.method(Date, 'now', () => Date.parse('2026-12-23T12:00:00+08:00'))
 	const clearNow = { text: '晴', temp: '24', feelsLike: '25', windDir: '东南风', windScale: '3', humidity: '65', vis: '15' }
 	const fixtures = {
 		stop: {
@@ -567,6 +563,7 @@ test('v4.3 海况动作门禁：危险/未知不放行，正常与 caution 不�
 		},
 		go: {
 			now: clearNow,
+			tideTable: [{ type: 'L', fxTime: '2026-12-23T12:30:00+08:00', height: '0.7' }],
 			warnings: [],
 			suitability: { level: 'optimal', label: '退潮窗口 · 适宜潮间带观测', summary: '干潮前后是适合岸线观察的窗口。', inLowTideWindow: true, isNight: false }
 		}
@@ -578,7 +575,7 @@ test('v4.3 海况动作门禁：危险/未知不放行，正常与 caution 不�
 	for (const [name, expectedRisk, restricted] of [
 		['stop', 'stop', true],
 		['unknown', 'unknown', true],
-		['caution', 'caution', false],
+		['caution', 'caution', true],
 		['go', 'go', false]
 	]) {
 		current = fixtures[name]
@@ -593,10 +590,10 @@ test('v4.3 海况动作门禁：危险/未知不放行，正常与 caution 不�
 
 		for (const result of [weather, checklist]) {
 			if (restricted) {
-				assert.deepEqual(result.actions.map((item) => item.type), ['sync_scene_location'], name + '：只保留查看/同步海况动作')
+				assert.deepEqual(result.actions.map((item) => item.routeKey || item.type), ['sync_scene_location', 'scene'], name + '：只保留查看/同步海况动作')
 				assert.ok(!result.actions.some((item) => appTools.isRiskyCoastalAction(item)), name + '：不得包含导航、GPS 打卡或撤离引导')
 			} else {
-				assert.equal(result.actions.length, 3, name + '：正常/已知风险不得误删动作')
+				assert.equal(result.actions.length, 3, name + '：白天干潮窗口内不得误删动作')
 				assert.deepEqual(result.actions.map((item) => item.type), ['sync_scene_location', 'open_nav', 'app_navigate'])
 				assert.ok(result.actions.some((item) => item.routeKey === 'spot_detail' && item.label.includes('GPS 打卡')), name + '：应保留观察点打卡卡')
 			}
@@ -605,7 +602,7 @@ test('v4.3 海况动作门禁：危险/未知不放行，正常与 caution 不�
 			assert.ok(!checklist.promptText.includes('并提醒用户可点击下方观察点卡片'), name + '：收回卡片后不得要求模型引导点击')
 			assert.ok(checklist.promptText.includes('当前风险等级不提供导航、GPS 打卡或撤离引导类动作'), name + '：应明确告知模型不能再推荐这些动作')
 		} else {
-			assert.ok(checklist.promptText.includes('并提醒用户可点击下方观察点卡片查看详情与打卡'), name + '：正常/已知风险保留原有可用入口说明')
+			assert.ok(checklist.promptText.includes('并提醒用户可点击下方观察点卡片查看详情与打卡'), name + '：白天干潮窗口内保留原有可用入口说明')
 		}
 	}
 
@@ -646,10 +643,15 @@ test('v4.3 海况动作门禁：危险/未知不放行，正常与 caution 不�
 		assert.deepEqual(allowed.map((item) => item.id), informationalIds, level + '：仅移除导航/打卡/撤离引导类动作')
 		assert.notEqual(allowed, syntheticActions, '门禁返回新数组，不修改原动作列表')
 	}
-	for (const level of ['caution', 'go', 'good', 'optimal', null, '']) {
+	for (const level of ['caution', 'go', 'optimal', null, '']) {
 		assert.equal(appTools.isRestrictedCoastalRisk(level), false, String(level) + '：不得扩大为阻断状态')
 		assert.deepEqual(appTools.gateCoastalActionsByRisk(syntheticActions, level).map((item) => item.id), syntheticActions.map((item) => item.id))
 	}
+	assert.equal(appTools.isRestrictedCoastalRisk('good'), false)
+	const outside = appTools.gateCoastalActionsByRisk(syntheticActions, 'good')
+	assert.deepEqual(outside.map((item) => item.id), informationalIds)
+	const combined = [...outside, ...syntheticActions.filter(appTools.isRiskyCoastalAction)]
+	assert.deepEqual(appTools.gateCoastalActionsByRisk(combined, 'caution').map((item) => item.id), informationalIds, '聚合其他工具动作时仍须保留窗口限制')
 	assert.equal(appTools.selectCoastalRiskLevel(['go', 'caution']), 'caution')
 	assert.equal(appTools.selectCoastalRiskLevel(['caution', 'unknown']), 'unknown')
 	assert.equal(appTools.selectCoastalRiskLevel(['unknown', 'stop']), 'stop')
@@ -660,7 +662,7 @@ test('v4.3 海况动作门禁：危险/未知不放行，正常与 caution 不�
 	assert.equal(appTools.deriveCoastalRiskLevel({ now: { text: '多云', windScale: '3' }, suitability: {} }), 'unknown', '缺失适宜度必须视为未知')
 })
 
-test('v4.3 海况动作门禁：直接意图卡与原生多轮聚合不能绕过，已知风险保留入口', async (t) => {
+test('v4.3 海况动作门禁：直接意图卡与原生多轮聚合不能绕过，白天窗口保留入口', async (t) => {
 	await startServer(t)
 	speciesKb.refreshIndex()
 	const ecoScene = require('../services/eco-scene')
@@ -689,9 +691,22 @@ test('v4.3 海况动作门禁：直接意图卡与原生多轮聚合不能绕过
 	})
 	const caution = await runner.runAgentPreflight({ userQuestion: question })
 	assert.equal(caution.riskLevel, 'caution')
-	assert.ok(caution.actions.some((item) => item.routeKey === 'spots_list'), 'caution 是已知风险，直接意图卡不应被误删')
-	assert.ok(caution.actions.some((item) => item.type === 'open_nav') && caution.actions.some((item) => item.routeKey === 'spot_detail'), 'caution 下导航与观察点卡仍应保留')
-	assert.ok(caution.extraKnowledge.includes('并提醒用户可点击下方观察点卡片查看详情与打卡'))
+	assert.ok(!caution.actions.some(appTools.isRiskyCoastalAction))
+	assert.ok(caution.actions.some((item) => item.routeKey === 'scene'))
+	assert.ok(!caution.extraKnowledge.includes('可点击下方观察点卡片'))
+
+	t.mock.method(Date, 'now', () => Date.parse('2026-12-23T12:00:00+08:00'))
+	current = mockCoastalSnapshot({
+		now: { text: '晴', temp: '24', windScale: '2' },
+		tideTable: [{ type: 'L', fxTime: '2026-12-23T12:30:00+08:00', height: '0.7' }],
+		suitability: { level: 'optimal', inLowTideWindow: true, isNight: false }
+	})
+	const daytime = await runner.runAgentPreflight({ userQuestion: question })
+	assert.equal(daytime.riskLevel, 'go')
+	assert.ok(daytime.actions.some((item) => item.routeKey === 'spots_list'))
+	assert.ok(daytime.actions.some((item) => item.type === 'open_nav' && item.gcj02))
+	assert.ok(daytime.actions.some((item) => item.routeKey === 'spot_detail'))
+	assert.ok(daytime.extraKnowledge.includes('并提醒用户可点击下方观察点卡片查看详情与打卡'))
 
 	// 原生多轮聚合：第一轮先产生一个 open_nav，随后同一轮/后续轮工具确认 stop，最终也不得透出早先的引流卡。
 	t.mock.method(appTools, 'searchNearbyCoastalSpots', async () => ({
@@ -905,10 +920,11 @@ test('v4.3 复审：清单/实时海况工具对缺失和非法风力输出 unkn
 	await startServer(t)
 	speciesKb.refreshIndex()
 	const ecoScene = require('../services/eco-scene')
+	t.mock.method(Date, 'now', () => Date.parse('2026-12-23T12:00:00+08:00'))
 	const baseNow = { text: '晴', temp: '24', feelsLike: '25', windDir: '东南风', humidity: '65', vis: '15' }
 	const baseSuit = { level: 'optimal', label: '退潮窗口 · 适宜潮间带观测', summary: '阳光充足、风力平稳。', inLowTideWindow: true, isNight: false }
 	const tideTable = [
-		{ type: 'L', fxTime: '2026-12-23T18:00+08:00', height: '0.7' },
+		{ type: 'L', fxTime: '2026-12-23T12:30+08:00', height: '0.7' },
 		{ type: 'H', fxTime: '2026-12-24T00:00+08:00', height: '3.2' }
 	]
 	let current = { now: baseNow, suitability: baseSuit, tideTable }
@@ -921,18 +937,18 @@ test('v4.3 复审：清单/实时海况工具对缺失和非法风力输出 unkn
 		assert.equal(weather.ok, true, label + '：天气实况本身可返回，但风险判定应未知')
 		assert.equal(weather.riskLevel, 'unknown', label + '：实时海况必须 unknown')
 		assert.ok(weather.promptText.includes('风力资料暂缺'), label + '：实时海况提示应标注风力资料暂缺')
-		assert.deepEqual(weather.actions.map((item) => item.type), ['sync_scene_location'], label + '：实时海况工具收回导航/打卡动作')
+		assert.deepEqual(weather.actions.map((item) => item.routeKey || item.type), ['sync_scene_location', 'scene'], label + '：实时海况工具收回导航/打卡动作')
 
 		const checklist = await runner.executeTool('generate_tide_checklist', args)
 		assert.equal(checklist.ok, true)
 		assert.equal(checklist.riskLevel, 'unknown', label + '：清单必须 unknown')
 		assert.equal(checklist.degraded, true, label + '：风险资料不完整应标记降级')
 		assert.ok(checklist.promptText.includes('风力资料暂缺'), label + '：清单应明确风力资料暂缺')
-		assert.ok(checklist.promptText.includes('综合风险判定：海况未知 · 暂勿下滩'), label + '：必须输出未知/暂勿下滩风险文案')
+		assert.ok(checklist.promptText.includes('综合风险判定：海况未知 · 暂缓下滩'), label + '：必须输出未知/暂勿下滩风险文案')
 		assert.ok(checklist.promptText.includes('海况不明') && checklist.promptText.includes('暂缓下滩处理'), label + '：保留原有未知安全红线')
 		assert.ok(!checklist.promptText.includes('0级'), label + '：缺失/非法风力绝不能被重写为 0 级')
 		assert.ok(!checklist.promptText.includes('可择机赶海') && !checklist.promptText.includes('并提醒用户可点击下方观察点卡片'), label + '：不能给出可赶海/打卡引导')
-		assert.deepEqual(checklist.actions.map((item) => item.type), ['sync_scene_location'])
+		assert.deepEqual(checklist.actions.map((item) => item.routeKey || item.type), ['sync_scene_location', 'scene'])
 		assert.ok(!checklist.actions.some((item) => appTools.isRiskyCoastalAction(item)))
 	}
 
@@ -943,10 +959,14 @@ test('v4.3 复审：清单/实时海况工具对缺失和非法风力输出 unkn
 		assert.equal(weather.riskLevel, 'go', String(windScale) + '：真实零级风风险应正常 go')
 		assert.ok(weather.promptText.includes('东南风 0级'), '真实零级风应在实况中如实显示 0 级')
 		assert.equal(weather.actions.length, 3)
+		assert.ok(weather.actions.some((item) => item.type === 'open_nav' && item.gcj02))
+		const checkin = weather.actions.find((item) => item.type === 'app_navigate' && item.routeKey === 'spot_detail')
+		assert.equal(checkin.id, 'nav:spot_detail:9')
+		assert.equal(checkin.url, '/pkg-checkin/detail/detail?id=9')
 		const checklist = await runner.executeTool('generate_tide_checklist', args)
 		assert.equal(checklist.riskLevel, 'go', String(windScale) + '：清单真实零级风风险 go')
 		assert.equal(checklist.degraded, false, String(windScale) + '：资料完整且真实零级风不应误标降级')
-		assert.ok(checklist.promptText.includes('综合风险判定：可择机赶海 · 仍须守潮汐红线'))
+		assert.ok(checklist.promptText.includes('综合风险判定：仅潮汐窗口可用'))
 		assert.ok(checklist.promptText.includes('东南风 0级'))
 		assert.ok(!checklist.promptText.includes('风力资料暂缺') && !checklist.promptText.includes('暂勿下滩'))
 		assert.equal(checklist.actions.length, 3)
@@ -964,7 +984,7 @@ test('v4.3 复审：清单/实时海况工具对缺失和非法风力输出 unkn
 	assert.equal(danger.degraded, true, '缺失风力仍应标明资料降级，即使已有危险结论')
 	assert.ok(danger.promptText.includes('建议取消下滩') && danger.promptText.includes('停止下滩（首要红线）'))
 	assert.ok(danger.promptText.includes('风力资料暂缺'))
-	assert.deepEqual(danger.actions.map((item) => item.type), ['sync_scene_location'])
+	assert.deepEqual(danger.actions.map((item) => item.routeKey || item.type), ['sync_scene_location', 'scene'])
 })
 
 test('v4.3 三审：无实况时严重预警/上游 danger 保持 stop，普通预警为 unknown，两种工具同等级', async (t) => {
@@ -1012,13 +1032,13 @@ test('v4.3 三审：无实况时严重预警/上游 danger 保持 stop，普通�
 		const weather = await runner.executeTool('get_coastal_weather_tide', args)
 		assert.equal(weather.ok, true, item.name + '：实时海况工具应正常返回实况缺失说明')
 		assert.equal(weather.riskLevel, item.expected, item.name + '：实时海况工具等级')
-		assert.deepEqual(weather.actions.map((action) => action.type), ['sync_scene_location'], item.name + '：仅保留只读海况动作')
+		assert.deepEqual(weather.actions.map((action) => action.routeKey || action.type), ['sync_scene_location', 'scene'], item.name + '：仅保留只读海况动作')
 		assert.ok(!weather.actions.some((action) => appTools.isRiskyCoastalAction(action)))
 
 		const checklist = await runner.executeTool('generate_tide_checklist', args)
 		assert.equal(checklist.ok, true, item.name + '：清单工具应正常返回安全提示')
 		assert.equal(checklist.riskLevel, item.expected, item.name + '：清单工具等级必须与实时海况一致')
-		assert.deepEqual(checklist.actions.map((action) => action.type), ['sync_scene_location'], item.name + '：清单同样不返回导航/打卡/撤离引导')
+		assert.deepEqual(checklist.actions.map((action) => action.routeKey || action.type), ['sync_scene_location', 'scene'], item.name + '：清单同样不返回导航/打卡/撤离引导')
 		assert.ok(checklist.checklist.safety.length >= 4, item.name + '：安全清单必须保留')
 		const direct = await appTools.generateTideChecklist(args)
 		assert.equal(direct.conditions.riskLevel, item.expected, item.name + '：嵌套结构化风险状态保留')
@@ -1030,7 +1050,7 @@ test('v4.3 三审：无实况时严重预警/上游 danger 保持 stop，普通�
 			assert.ok(checklist.promptText.includes('停止下滩（首要红线）'))
 		} else {
 			assert.ok(weather.summary.includes('海况未知') && weather.promptText.includes('综合风险：海况未知'), item.name + '：普通预警下实况不足应明确未知')
-			assert.ok(checklist.summary.includes('海况未知') && checklist.promptText.includes('综合风险判定：海况未知 · 暂勿下滩'))
+			assert.ok(checklist.summary.includes('海况未知') && checklist.promptText.includes('综合风险判定：海况未知 · 暂缓下滩'))
 			assert.ok(checklist.promptText.includes('海况不明'))
 		}
 		if (item.warning) {
