@@ -93,12 +93,12 @@
 				</scroll-view>
 			</view>
 
-			<!-- 三维物种模型展示：资源按需登记，未提供资源时保持科普页面完整可用 -->
+			<!-- 三维物种模型：真实样片由服务端 /model-assets/ 托管，可在线校验与下载 -->
 			<view class="model3d-panel">
 				<view class="section-title model3d-title">
 					<text class="section-bar"></text>
 					<text>三维物种模型</text>
-					<text class="model3d-badge">按需加载</text>
+					<text class="model3d-badge">{{ model3dBadgeText }}</text>
 				</view>
 				<view class="model3d-stage">
 					<image
@@ -115,20 +115,23 @@
 						mode="aspectFit"
 					></image>
 					<view class="model3d-overlay">
-						<text class="model3d-status" v-if="detail.model3d">三维资源已登记，可按需加载</text>
-						<text class="model3d-status" v-else>该物种暂未提供三维模型</text>
-						<text class="model3d-hint">当前先展示静态预览，交互查看器将在资源样片确认后启用</text>
+						<text class="model3d-status">{{ model3dStatusText }}</text>
+						<text class="model3d-hint" v-if="model3dHintText">{{ model3dHintText }}</text>
 					</view>
 				</view>
-				<view class="model3d-actions" v-if="detail.model3d">
-					<view class="model3d-action primary" @click="prepareModel3d">
-						<text>加载三维模型</text>
+				<view class="model3d-actions" v-if="hasModel3d">
+					<view
+						class="model3d-action primary"
+						:class="{ busy: model3dState === 'loading' }"
+						@click="prepareModel3d"
+					>
+						<text>{{ model3dActionLabel }}</text>
 					</view>
 					<view class="model3d-action" @click="downloadModel3d">
-						<text>下载模型包</text>
+						<text>下载模型</text>
 					</view>
 				</view>
-				<text class="model3d-credit" v-if="detail.model3d && detail.model3d.licenseNote">{{ detail.model3d.licenseNote }}</text>
+				<text class="model3d-credit" v-if="model3dCredit">{{ model3dCredit }}</text>
 			</view>
 
 			<!-- 2. 暗色流光物种铭牌 -->
@@ -507,6 +510,67 @@
 	import { playFeedback } from '@/utils/sound.js'
 
 
+	/* ==================== 三维模型资源工具 ==================== */
+
+	/**
+	 * uni.request 的 Promise 包装：成功返回响应对象，断网/超时返回 null。
+	 * 三维资源校验不需要区分"网络失败"和"服务端没给"，一律由调用方给出明确失败文案。
+	 */
+	function modelRequestOnce(options) {
+		return new Promise((resolve) => {
+			let settled = false
+			const finish = (value) => {
+				if (settled) return
+				settled = true
+				resolve(value)
+			}
+			uni.request(Object.assign({ timeout: 8000 }, options, {
+				success: (res) => finish(res || null),
+				fail: () => finish(null)
+			}))
+		})
+	}
+
+	/** metadata.json 有的平台预解析成对象、有的给字符串，两种都吃 */
+	function parseModelMetadata(data) {
+		if (!data) return null
+		if (typeof data === 'object') return data
+		try {
+			const parsed = JSON.parse(String(data))
+			return parsed && typeof parsed === 'object' ? parsed : null
+		} catch (e) {
+			return null
+		}
+	}
+
+	/** 从响应头里取文件体积（服务端 HEAD 给了 Content-Length），取不到返回 0 */
+	function headerContentLength(header) {
+		if (!header || typeof header !== 'object') return 0
+		const keys = Object.keys(header)
+		for (let i = 0; i < keys.length; i++) {
+			if (keys[i].toLowerCase() !== 'content-length') continue
+			const size = Number(header[keys[i]])
+			return Number.isFinite(size) && size > 0 ? size : 0
+		}
+		return 0
+	}
+
+	/** 体积文案：225048 → 「219.8 KB」 */
+	function formatModelSize(bytes) {
+		const size = Number(bytes) || 0
+		if (size <= 0) return ''
+		if (size < 1024) return size + ' B'
+		if (size < 1024 * 1024) return (size / 1024).toFixed(1) + ' KB'
+		return (size / (1024 * 1024)).toFixed(1) + ' MB'
+	}
+
+	/** 下载文件名：从模型地址取最后一段，取不到用兜底名 */
+	function modelFileName(url, fallback) {
+		const text = String(url || '').split('?')[0].split('#')[0]
+		const tail = text.substring(text.lastIndexOf('/') + 1)
+		return tail || fallback || 'model.glb'
+	}
+
 	/**
 	 * 把一段正文拆成「普通 / 数字 / 保护 / 警示」四类片段。
 	 *
@@ -655,6 +719,10 @@
 				// 自动播放先静音（移动端策略），用户点一下开原声
 				videoMuted: true,
 				model3dState: 'idle',
+				// 从服务端 metadata.json 取到的真实登记信息（版本 / 体积 / 哈希 / 许可）
+				model3dMeta: null,
+				model3dError: '',
+				model3dPreviewFailed: false,
 				shareVisible: false,
 				scrolled: false,
 				iucnScale: IUCN_SCALE,
@@ -769,10 +837,68 @@
 			safety() {
 				return (this.detail && this.detail.safety) || null
 			},
+			/** 有没有登记三维模型：没有的物种只保留"暂未提供"的状态，不显示操作按钮 */
+			hasModel3d() {
+				return Boolean(this.detail && this.detail.model3d)
+			},
+			/** 真实预览图地址；加载失败后退回占位图，不显示破图 */
 			model3dPreview() {
+				if (this.model3dPreviewFailed) return ''
 				return this.detail && this.detail.model3d && this.detail.model3d.previewUrl
 					? this.detail.model3d.previewUrl
 					: ''
+			},
+			/** 角标：优先用 metadata 里的真实版本与状态，未取到时用登记值 */
+			model3dBadgeText() {
+				const source = this.model3dMeta || (this.detail && this.detail.model3d)
+				if (!source) return '暂未提供'
+				const version = source.modelVersion || source.version || ''
+				const status = source.status || ''
+				const parts = [version, status].filter(Boolean)
+				return parts.length ? parts.join(' · ') : '已登记'
+			},
+			/** 主状态文案：只描述真实发生的事，不用"待接入"这类占位说法 */
+			model3dStatusText() {
+				if (!this.hasModel3d) return '该物种暂未提供三维模型'
+				switch (this.model3dState) {
+					case 'loading':
+						return '正在校验模型资源…'
+					case 'ready':
+						return '模型资源已就绪，可下载查看'
+					case 'error':
+						return '模型资源校验失败'
+					case 'preview-error':
+						return '预览图加载失败，已回退占位图'
+					default:
+						return '三维模型样片 · 点击加载校验资源'
+				}
+			},
+			/** 副文案：展示真实登记信息（体积 / 哈希前缀 / 来源说明），不写死假数据 */
+			model3dHintText() {
+				if (!this.hasModel3d) return ''
+				if (this.model3dState === 'error' && this.model3dError) return this.model3dError
+				const source = this.model3dMeta || this.detail.model3d
+				const parts = []
+				const size = formatModelSize(source.fileSize)
+				if (size) parts.push(size)
+				if (this.model3dState === 'ready') {
+					const sha = String(source.sha256 || '')
+					if (sha) parts.push('sha256 ' + sha.slice(0, 8).toLowerCase())
+					if (source.sourceNote) parts.push(source.sourceNote)
+				}
+				return parts.join(' · ')
+			},
+			/** 主按钮文案跟随状态走，校验中不允许重复点击 */
+			model3dActionLabel() {
+				if (this.model3dState === 'loading') return '校验中…'
+				if (this.model3dState === 'ready') return '重新校验资源'
+				return '加载校验资源'
+			},
+			/** 底部署名：优先用 metadata 里的真实许可说明 */
+			model3dCredit() {
+				const source = this.model3dMeta || (this.detail && this.detail.model3d)
+				if (!source) return ''
+				return [source.latinName || '', source.licenseNote || ''].filter(Boolean).join(' · ')
 			},
 			/** 朗读文本：名称 + 分类 + 学名 + 简介 + 形态 + 第一条冷知识 */
 			ttsSummaryText() {
@@ -996,6 +1122,9 @@
 			async loadDetail(id) {
 				this.loading = true
 				this.model3dState = 'idle'
+				this.model3dMeta = null
+				this.model3dError = ''
+				this.model3dPreviewFailed = false
 				try {
 					this.detail = await fetchSpeciesDetail(id)
 					this.model3dState = this.detail && this.detail.model3d ? 'available' : 'unavailable'
@@ -1011,20 +1140,154 @@
 					this.loading = false
 				}
 			},
-			prepareModel3d() {
-				if (!this.detail || !this.detail.model3d) {
-					uni.showToast({ title: '该物种暂无三维模型', icon: 'none' })
+			/**
+			 * 真动作：先取 metadata.json 拿到登记信息，再对 modelUrl 发一次 HEAD 确认可达。
+			 * 只有两步都过了才置为就绪；任何一步失败都如实报错，不谎称成功。
+			 */
+			async prepareModel3d() {
+				const model3d = this.detail && this.detail.model3d
+				if (!model3d) {
+					toast('该物种暂无三维模型')
 					return
 				}
-				this.model3dState = 'pending'
-				uni.showToast({ title: '三维交互查看器待接入', icon: 'none' })
+				if (this.model3dState === 'loading') return
+
+				const metadataUrl = model3d.metadataUrl || ''
+				const modelUrl = model3d.modelUrl || ''
+				const fail = (message) => {
+					this.model3dError = message
+					this.model3dState = 'error'
+					toast(message)
+				}
+				if (!metadataUrl || !modelUrl) {
+					fail('模型资源地址缺失，暂无法校验')
+					return
+				}
+
+				this.model3dState = 'loading'
+				this.model3dError = ''
+
+				const metaResponse = await modelRequestOnce({ url: metadataUrl, method: 'GET', dataType: 'json' })
+				const meta = metaResponse && metaResponse.statusCode === 200
+					? parseModelMetadata(metaResponse.data)
+					: null
+				if (!meta) {
+					fail('模型信息读取失败，请稍后重试')
+					return
+				}
+
+				// 只发 HEAD，校验可达性不必把整个 glb 拉一遍
+				const headResponse = await modelRequestOnce({ url: modelUrl, method: 'HEAD', timeout: 12000 })
+				if (!headResponse || (headResponse.statusCode !== 200 && headResponse.statusCode !== 206)) {
+					fail('模型文件当前不可达，请稍后重试')
+					return
+				}
+
+				// 服务端给了 Content-Length 就与登记的 fileSize 对一次，挡住"登记信息过期"
+				const declared = Number(meta.fileSize) || 0
+				const actual = headerContentLength(headResponse.header)
+				if (declared > 0 && actual > 0 && declared !== actual) {
+					fail('模型文件与登记信息不一致（实际 ' + formatModelSize(actual) + '）')
+					return
+				}
+
+				this.model3dMeta = meta
+				this.model3dState = 'ready'
+				toast('模型资源已就绪')
 			},
+			/** 真下载：H5 走浏览器存盘，App 走 uni.downloadFile + 本地保存，两端失败都要给提示 */
 			downloadModel3d() {
-				if (!this.detail || !this.detail.model3d || !this.detail.model3d.modelUrl) return
-				uni.showToast({ title: '模型资源已登记，下载入口待接入', icon: 'none' })
+				const model3d = this.detail && this.detail.model3d
+				if (!model3d || !model3d.modelUrl) {
+					toast('该物种暂无三维模型')
+					return
+				}
+				const modelUrl = model3d.modelUrl
+				const fileName = modelFileName(modelUrl, 'model.glb')
+
+				// #ifdef H5
+				/*
+				 * H5：先按 blob 直取（跨域时 download 属性会被忽略，blob 方式两端都能真正存盘），
+				 * 拉取失败再退回直链下载，至少不静默失败。
+				 */
+				const anchorDownload = (href) => {
+					const link = document.createElement('a')
+					link.href = href
+					link.download = fileName
+					link.rel = 'noopener'
+					link.style.display = 'none'
+					document.body.appendChild(link)
+					link.click()
+					document.body.removeChild(link)
+				}
+				const downloadByLink = () => {
+					try {
+						anchorDownload(modelUrl)
+						toast('已开始下载 ' + fileName)
+					} catch (e) {
+						toast('模型下载失败，请检查网络后重试')
+					}
+				}
+				if (typeof fetch === 'function' && typeof URL !== 'undefined' && URL.createObjectURL) {
+					fetch(modelUrl)
+						.then((response) => {
+							if (!response.ok) throw new Error('HTTP ' + response.status)
+							return response.blob()
+						})
+						.then((blob) => {
+							const href = URL.createObjectURL(blob)
+							anchorDownload(href)
+							setTimeout(() => URL.revokeObjectURL(href), 10000)
+							toast('已开始下载 ' + fileName)
+						})
+						.catch(downloadByLink)
+				} else {
+					downloadByLink()
+				}
+				// #endif
+
+				// #ifdef APP-PLUS
+				uni.showLoading({ title: '模型下载中…' })
+				uni.downloadFile({
+					url: modelUrl,
+					success: (res) => {
+						if (res.statusCode !== 200) {
+							toast('模型下载失败（HTTP ' + res.statusCode + '）')
+							return
+						}
+						uni.saveFile({
+							tempFilePath: res.tempFilePath,
+							success: (saved) => {
+								// .glb 多数系统没有内置查看器，打不开也要把文件留在本地并给出路径
+								uni.openDocument({
+									filePath: saved.savedFilePath,
+									showMenu: true,
+									fail: () => toast('模型已保存：' + saved.savedFilePath, 'none', 2600)
+								})
+							},
+							fail: () => {
+								uni.openDocument({
+									filePath: res.tempFilePath,
+									showMenu: true,
+									fail: () => toast('模型保存失败，请稍后重试')
+								})
+							}
+						})
+					},
+					fail: () => toast('模型下载失败，请检查网络后重试'),
+					complete: () => uni.hideLoading()
+				})
+				// #endif
+
+				// #ifndef H5 || APP-PLUS
+				toast('当前端暂不支持直接下载模型')
+				// #endif
 			},
+			/** 预览图挂了就退回占位图，面板继续可用 */
 			onModel3dPreviewError() {
-				this.model3dState = 'preview-error'
+				this.model3dPreviewFailed = true
+				// 已校验就绪的模型不因为预览图挂掉而退回未就绪，免得抹掉校验结果
+				if (this.hasModel3d && this.model3dState !== 'ready') this.model3dState = 'preview-error'
 			},
 			/** 切换「生态视频 / 高清图集」；视频不可用时给出提示并留在图集 */
 			switchMode(mode) {
@@ -2649,7 +2912,7 @@
 		line-height: 1.45;
 	}
 
-	/* ================= 三维物种模型占位区 ================= */
+	/* ================= 三维物种模型 ================= */
 	.model3d-panel {
 		margin: 28rpx 22rpx 0;
 		padding: 28rpx;
@@ -2675,7 +2938,7 @@
 
 	.model3d-stage {
 		position: relative;
-		height: 460rpx;
+		height: 420rpx;
 		overflow: hidden;
 		border-radius: 20rpx;
 		background: radial-gradient(circle at 50% 35%, #164d66 0%, #08202f 58%, #041018 100%);
@@ -2684,7 +2947,7 @@
 	.model3d-preview {
 		width: 100%;
 		height: 100%;
-		opacity: 0.92;
+		opacity: 0.94;
 	}
 
 	.model3d-placeholder {
@@ -2692,18 +2955,19 @@
 		filter: saturate(0.65);
 	}
 
+	/* 只留「状态 + 一行真实登记信息」，不再堆叠提示文案 */
 	.model3d-overlay {
 		position: absolute;
-		left: 24rpx;
-		right: 24rpx;
-		bottom: 22rpx;
+		left: 20rpx;
+		right: 20rpx;
+		bottom: 18rpx;
 		display: flex;
 		flex-direction: column;
-		gap: 8rpx;
-		padding: 16rpx 18rpx;
-		border-radius: 16rpx;
-		background-color: rgba(3, 12, 20, 0.7);
-		backdrop-filter: blur(10rpx);
+		gap: 6rpx;
+		padding: 14rpx 16rpx;
+		border-radius: 14rpx;
+		background-color: rgba(3, 12, 20, 0.62);
+		backdrop-filter: blur(8rpx);
 	}
 
 	.model3d-status {
@@ -2714,14 +2978,15 @@
 
 	.model3d-hint {
 		font-size: 19rpx;
-		line-height: 1.5;
-		color: rgba(255, 255, 255, 0.68);
+		line-height: 1.45;
+		color: rgba(255, 255, 255, 0.7);
+		word-break: break-all;
 	}
 
 	.model3d-actions {
 		display: flex;
 		gap: 14rpx;
-		margin-top: 18rpx;
+		margin-top: 20rpx;
 	}
 
 	.model3d-action {
@@ -2733,15 +2998,21 @@
 		justify-content: center;
 		font-size: 22rpx;
 		font-weight: 600;
+		/* 次要动作只留描边，视觉上不与主按钮抢层级 */
 		color: var(--cxk-accent, #0e7490);
-		background-color: var(--cxk-accent-soft, rgba(14, 116, 144, 0.1));
+		background-color: transparent;
 		border: 1rpx solid var(--cxk-chip-border, rgba(14, 116, 144, 0.16));
 	}
 
 	.model3d-action.primary {
 		color: #ffffff;
 		background: linear-gradient(135deg, #0e7490 0%, #0284c7 100%);
+		border-color: transparent;
 		box-shadow: 0 8rpx 22rpx rgba(14, 140, 158, 0.24);
+	}
+
+	.model3d-action.busy {
+		opacity: 0.72;
 	}
 
 	.model3d-credit {

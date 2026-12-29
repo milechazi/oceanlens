@@ -23,3 +23,4 @@
 *.pptx binary
 *.docx binary
 *.db binary
+*.glb binary

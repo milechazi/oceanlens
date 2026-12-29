@@ -48,6 +48,26 @@ export function resolveMediaUrl(url, fallbackId) {
 }
 
 /**
+ * 模型资源地址归一：/model-assets/... 由服务端只读托管，解析规则与媒体一致。
+ * 成对出现的原因是真机 App 没有同源概念，相对路径在 App 里会直接取不到（下载按钮也会失败）。
+ */
+export function resolveModelAssetUrl(url) {
+	if (!url) return ''
+	const text = String(url)
+	if (text.indexOf('/model-assets/') !== 0) return text
+
+	// App 端 API_BASE 是绝对地址，模型资源同样直连服务器
+	if (/^https?:\/\//i.test(API_BASE)) return SERVER_ORIGIN + text
+
+	// H5：同源托管在 3000 / 3100 时用相对路径，开发端口补服务器来源
+	if (typeof location !== 'undefined' && location && location.port) {
+		const port = String(location.port)
+		if (port !== '3000' && port !== '3100') return SERVER_ORIGIN + text
+	}
+	return text
+}
+
+/**
  * 类群通用视频黑名单。
  *
  * 素材库里的 /media/videos/<group>.mp4 是"按类群拍的通用短片"（cetacean.mp4 就是海豚在游），
@@ -278,9 +298,16 @@ export function deriveSafety(name) {
 	return Object.assign({}, SAFETY_LEVELS.safe)
 }
 
-function model3dFallback(id) {
-	if (Number(id) !== 3) return null
-	return {
+/**
+ * 三维模型登记表：目前只有中华白海豚（服务端 speciesId=3）有真实样片，
+ * 三个地址对应服务端 /model-assets/ 只读托管，登记值与 metadata.json 一致。
+ *
+ * 带上 speciesName 是必要的：离线兜底数据集的 id 顺序与后端不同
+ * （本地 mock 的 id=3 是大白鲨），不校验名称就会出现"鲨鱼页挂海豚模型"。
+ */
+const MODEL3D_REGISTRY = {
+	3: {
+		speciesName: '中华白海豚',
 		version: 'v1',
 		status: 'draft',
 		modelUrl: '/model-assets/species/3/v1/model.glb',
@@ -289,8 +316,31 @@ function model3dFallback(id) {
 		fileSize: 225048,
 		sha256: '46AEE9B1B1532343F9FB41C1CA511719692DE757C15EB3EF82F714FC6F86A3C5',
 		sourceNote: 'Blender 5.1.2 课程级写实展示样片',
-		licenseNote: '原创课程演示模型，服务器资源尚未发布'
+		licenseNote: '原创课程演示模型，源工程由项目组内部保管'
 	}
+}
+
+/** 按 id + 物种名登记匹配；名称对不上就返回 null，宁可不展示也不张冠李戴 */
+function model3dFallback(id, name) {
+	const entry = MODEL3D_REGISTRY[Number(id)]
+	if (!entry) return null
+	if (entry.speciesName && String(name || '').trim() !== entry.speciesName) return null
+
+	const model3d = Object.assign({}, entry)
+	delete model3d.speciesName
+	return model3d
+}
+
+/** 模型三段地址都归一成真机可取到的地址；后端下发的相对路径同样处理 */
+function normalizeModel3d(raw, fallbackId, name) {
+	const source = raw || model3dFallback(fallbackId, name)
+	if (!source) return null
+
+	const result = Object.assign({}, source)
+	for (const key of ['modelUrl', 'previewUrl', 'metadataUrl']) {
+		if (source[key]) result[key] = resolveModelAssetUrl(source[key])
+	}
+	return result
 }
 
 function normalizeSpecies(raw, fallbackId) {
@@ -381,7 +431,7 @@ function normalizeSpecies(raw, fallbackId) {
 		// 生境与安全：服务端下发就用服务端的，没下发按名称/类群推导
 		habitatZone: raw.habitatZone || deriveHabitatZone(raw.name, group),
 		safety: raw.safety || deriveSafety(raw.name),
-		model3d: raw.model3d || model3dFallback(id)
+		model3d: normalizeModel3d(raw.model3d, id, raw.name)
 	})
 }
 
@@ -494,6 +544,8 @@ function buildLocalOnlyDetail(item) {
 		descriptionNodes: null,
 		legacyStats: null,
 		isHot: false,
+		// 离线兜底也保持字段齐全：有登记才给模型，没有就是 null（详情页据此显示"暂未提供"）
+		model3d: normalizeModel3d(null, item.id, item.name),
 		updatedAt: ''
 	}
 }
@@ -555,6 +607,8 @@ function buildLocalDetail(id) {
 		descriptionNodes: raw.descriptionNodes || null,
 		legacyStats: profile,
 		isHot: raw.isHot === true,
+		// 离线兜底也保持字段齐全：有登记才给模型，没有就是 null（详情页据此显示"暂未提供"）
+		model3d: normalizeModel3d(null, raw.id, raw.name),
 		updatedAt: ''
 	}
 }
