@@ -192,6 +192,26 @@ function dedupeActions(actions, maxCount = 5) {
 }
 
 /**
+ * 干潮窗口外 good 的语义是“暂勿下滩”：风险等级仍记为 caution 供提示展示，
+ * 但不得放行导航与 GPS 打卡动作，只保留只读的场景切换与潮汐图表入口。
+ */
+function isOutsideTideWindow(suit, risk) {
+	return Boolean((suit && suit.level === 'good') || (risk && risk.level === 'good'))
+}
+
+function stripNavigableCoastalActions(actions, outsideWindow) {
+	const list = Array.isArray(actions) ? actions : []
+	if (!outsideWindow) return list
+	return list.filter((item) => {
+		if (!item || typeof item !== 'object') return false
+		if (item.type === 'open_nav') return false
+		// spot_detail 对应 GPS 打卡；scene 潮汐图表属只读信息，不拦
+		if (item.type === 'app_navigate' && item.routeKey === 'spot_detail') return false
+		return true
+	})
+}
+
+/**
  * 内部工具 1：综合检索 300 物种库 + 12 篇科普专栏 + 12 处观察点与 28 篇讲解词
  */
 async function searchSpeciesAndGuides({ query = '', group = '', localOnly = false, limit = 4 } = {}) {
@@ -438,7 +458,7 @@ async function getCoastalWeatherAndTide({ place = '', lat, lng, datum = 'WGS84',
 		cached: Boolean(ctx.cached),
 		summary: shortSummary,
 		promptText: lines.join('\n'),
-		actions: dedupeActions(actions, 3),
+		actions: stripNavigableCoastalActions(dedupeActions(actions, 3), isOutsideTideWindow(suit, risk)),
 		// 供内部组合工具（赶海清单等）复用同一份实采海况，避免重复请求上游与口径漂移。
 		snapshot: {
 			resolvedName: resolvedName || locName,
@@ -766,7 +786,15 @@ async function generateTideChecklist(input = {}) {
 	const inLowWindow = Boolean(suit.inLowTideWindow)
 	const rainy = /雨|雷/.test(weatherText)
 	const thunder = /雷/.test(weatherText) || warnings.some((item) => /雷电|雷雨/.test(formatWarning(item)))
-	const riskLevel = { danger: 'stop', caution: 'caution', good: 'caution', optimal: 'go', unknown: 'unknown' }[risk.level]
+	// #44 语义整合：optimal/safe 才能映射 go，且必须同时通过实时天气、潮汐和干潮窗口门禁。
+	// good 明确表示窗口外，保持 caution，避免把首页安全状态降成可下滩。
+	const canGo = (risk.level === 'optimal' || risk.level === 'safe') &&
+		Boolean(risk.weatherKnown && tideKnown && inLowWindow && !isNight && !severeWarning)
+	const riskLevel = risk.level === 'danger'
+		? 'stop'
+		: risk.level === 'caution' || risk.level === 'good'
+			? 'caution'
+			: canGo ? 'go' : 'unknown'
 	const riskLabel = risk.label
 	const windText = windMax !== null ? windDir + windScale + '级' : '风力暂缺'
 
@@ -875,7 +903,7 @@ async function generateTideChecklist(input = {}) {
 		riskLevel,
 		summary,
 		promptText,
-		actions: base.actions || [],
+		actions: stripNavigableCoastalActions(base.actions, isOutsideTideWindow(suit, risk)),
 		checklist: { gear, safety, redlines },
 		conditions: {
 			location: displayName,

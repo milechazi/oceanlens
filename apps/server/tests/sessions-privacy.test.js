@@ -33,7 +33,7 @@ function finishBody(req, body) {
 	req.emit('end')
 }
 
-test('注销只撤销目标会话与账号限流，旧回调不影响同 ID 的新会话', () => {
+test('注销只撤销目标会话并保留账号限流，旧回调不影响同 ID 的新会话', () => {
 	const buckets = ['ai-chat:', 'ai-identify:', 'provider:', 'ws-chat:', 'tts:', 'feedback:', 'pwd:', 'del-account:']
 	const keep = ['feedback:other', 'tts-ip:127.0.0.1', 'feedback-ip:127.0.0.1']
 	for (const key of [...buckets.map(prefix => prefix + id), ...keep]) rate.record(key)
@@ -41,7 +41,7 @@ test('注销只撤销目标会话与账号限流，旧回调不影响同 ID 的�
 	const release = trackAccountSession(id, () => cancelled.push('old'))
 	const other = trackAccountSession('other', () => cancelled.push('other'))
 	revokeAccountSessions(id)
-	for (const prefix of buckets) assert.equal(rate.tooMany(prefix + id, 1, 60000), false)
+	for (const prefix of buckets) assert.equal(rate.tooMany(prefix + id, 1, 60000), true)
 	for (const key of keep) assert.equal(rate.tooMany(key, 1, 60000), true)
 	trackAccountSession(id, () => cancelled.push('new'))
 	release()
@@ -61,7 +61,7 @@ test('读取反馈正文期间 demo 重建，旧请求不能写入或恢复限�
 	finishBody(req, { content: '旧版本提交的意见' })
 	await assert.rejects(pending, { status: 401 })
 	assert.equal(insert.mock.callCount(), 0)
-	assert.equal(rate.tooMany('feedback:' + id, 1, 60000), false)
+	assert.equal(rate.tooMany('feedback:' + id, 1, 60000), true)
 })
 
 test('注销中止 HTTP 与 WS，迟到的成功与失败均不产生遥测或问答明细', async t => {

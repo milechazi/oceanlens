@@ -315,11 +315,13 @@ function seedAccount(db, account, options = {}) {
 	const now = Date.now()
 	const { salt, hash } = hashPassword('cxk123456')
 	const tokenVersion = Number(options.tokenVersion) || 0
+	// 停用状态必须随重建保留，否则管理员停用的公开 demo 注销一次就会重新变成启用状态。
+	const status = Number(options.status) === 0 ? 0 : 1
 	db.prepare(`
 		INSERT INTO users
 			(id, username, nickname, student_id, avatar, bio, password_hash, password_salt, token_version, status, device_id, created_at, last_login_at)
 		VALUES
-			(?, ?, ?, ?, '', ?, ?, ?, ?, 1, '', ?, ?)
+			(?, ?, ?, ?, '', ?, ?, ?, ?, ?, '', ?, ?)
 	`).run(
 		account.id,
 		account.username,
@@ -329,6 +331,7 @@ function seedAccount(db, account, options = {}) {
 		hash,
 		salt,
 		tokenVersion,
+		status,
 		now,
 		now
 	)
@@ -337,13 +340,15 @@ function seedAccount(db, account, options = {}) {
 
 /**
  * 演示账号保护：删掉后立刻按同 id 重建，
- * token_version 用旧值 +1，保证注销前的旧 token 仍然失效。
+ * token_version 用旧值 +1，保证注销前的旧 token 仍然失效；
+ * 重建沿用旧 status，停用的 demo 不会因为注销而复活。
  */
 function resetDemoAccount(user) {
 	const nextVersion = Number((user && user.token_version) || 0) + 1
+	const status = Number(user && user.status) === 0 ? 0 : 1
 	transaction((db) => {
 		deleteUserRows(db, String(user.id), user.token_version)
-		seedAccount(db, DEMO_ACCOUNT, { tokenVersion: nextVersion })
+		seedAccount(db, DEMO_ACCOUNT, { tokenVersion: nextVersion, status })
 	})
 	return true
 }

@@ -57,6 +57,7 @@
 						<text class="geo-cap-badge" v-if="geoSuitBadge">{{ geoSuitBadge }}</text>
 					</view>
 					<text class="geo-cap-sub">{{ geoBriefLine }}</text>
+					<text v-if="geoSafetyNotice" class="geo-safety-notice">{{ geoSafetyNotice }}</text>
 				</view>
 				<view class="geo-cap-right">
 					<text class="geo-cap-action">场景海况 ›</text>
@@ -403,8 +404,17 @@
 			geoSuitLevel() {
 				return (this.locationStore.suitability && this.locationStore.suitability.level) || 'unknown'
 			},
+			/** 首页只渲染 badge，good 是「干潮窗口外 · 暂勿下滩」的安全降级，不能只显示中性的「窗口外」 */
 			geoSuitBadge() {
+				if (this.geoSuitLevel === 'good') return '暂勿下滩 · 谨慎观察'
 				return (this.locationStore.suitability && this.locationStore.suitability.badge) || ''
+			},
+			geoSafetyNotice() {
+				if (this.geoSuitLevel === 'good') return '当前在干潮窗口外，暂勿下滩，仅限高处岸线观察。'
+				if (this.geoSuitLevel === 'optimal' || this.geoSuitLevel === 'safe') return '仅供干潮窗口参考，先核实现场风浪和开放限制。'
+				if (this.geoSuitLevel === 'danger') return '海况危险，暂勿下滩，请远离滩涂、礁石和迎浪堤岸。'
+				if (this.geoSuitLevel === 'caution') return '请谨慎观测，不下滩，远离水线和低洼滩涂。'
+				return ''
 			},
 			geoBriefLine() {
 				const parts = []
@@ -2070,6 +2080,11 @@
 	.geo-capsule.geo-level-danger {
 		border-color: rgba(239, 68, 68, 0.45);
 	}
+	/* good 是「干潮窗口外 · 暂勿下滩」的安全降级，边框与 badge 警示强度不弱于 caution */
+	.geo-capsule.geo-level-caution,
+	.geo-capsule.geo-level-good {
+		border-color: rgba(245, 158, 11, 0.45);
+	}
 	.geo-cap-left { flex: 1; min-width: 0; }
 	.geo-cap-top { display: flex; align-items: center; gap: 8rpx; flex-wrap: wrap; }
 	.geo-cap-pin { font-size: 24rpx; }
@@ -2089,8 +2104,19 @@
 		color: var(--cxk-accent, #0e7490);
 	}
 	.geo-level-danger .geo-cap-badge { background: rgba(239, 68, 68, 0.16); color: #dc2626; }
-	.geo-level-caution .geo-cap-badge { background: rgba(245, 158, 11, 0.16); color: #d97706; }
-	.geo-level-optimal .geo-cap-badge { background: rgba(16, 185, 129, 0.16); color: #059669; }
+	.geo-level-caution .geo-cap-badge, .geo-level-good .geo-cap-badge { background: rgba(245, 158, 11, 0.16); color: #d97706; }
+	.geo-level-optimal .geo-cap-badge, .geo-level-safe .geo-cap-badge { background: rgba(16, 185, 129, 0.16); color: #059669; }
+	.geo-level-good .geo-safety-notice { color: #b45309; }
+	.geo-level-danger .geo-safety-notice { color: #dc2626; }
+	.geo-level-caution .geo-safety-notice { color: #b45309; }
+	.geo-level-optimal .geo-safety-notice, .geo-level-safe .geo-safety-notice { color: #047857; }
+	.geo-safety-notice {
+		display: block;
+		margin-top: 6rpx;
+		font-size: 21rpx;
+		font-weight: 700;
+		line-height: 1.4;
+	}
 	.geo-cap-sub {
 		display: block;
 		margin-top: 8rpx;
