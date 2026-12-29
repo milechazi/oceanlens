@@ -205,7 +205,8 @@
 </template>
 
 <script>
-	import { fetchBiomeDetail, fetchSpeciesList } from '@/api/species.js'
+	import { fetchBiomeDetail } from '@/api/species.js'
+	import { FOOD_CHAIN_IDS } from '@/config/food-chain-ids.js'
 	import { ROUTES } from '@/config/routes.js'
 	import { go, back } from '@/utils/router.js'
 	import { toast } from '@/utils/toast.js'
@@ -287,8 +288,7 @@
 				videoMuted: true,
 				iucnOptions: IUCN_OPTIONS,
 				iucn: '',
-				/** 食物链里图鉴已收录的物种：名称 -> id */
-				chainIds: {},
+				chainIds: FOOD_CHAIN_IDS,
 				speciesList: [],
 				speciesTotal: 0,
 				page: 1,
@@ -390,7 +390,6 @@
 				try {
 					const detail = await fetchBiomeDetail(this.biomeKey, { page: 1, pageSize: this.pageSize, iucn: this.iucn })
 					this.biome = detail
-					this.linkChainSpecies(detail.foodChain)
 					this.speciesList = (detail.species && detail.species.list) || []
 					this.speciesTotal = (detail.species && detail.species.total) || 0
 					this.hasMore = !!(detail.species && detail.species.hasMore)
@@ -404,19 +403,6 @@
 			},
 			splitNames(names) {
 				return String(names || '').split(/[·、，,\/]/).map((item) => item.trim()).filter(Boolean)
-			},
-			/** 只认中文名或别名完全一致，避免跳错物种 */
-			async linkChainSpecies(chain) {
-				const names = [].concat(...(chain || []).map((node) => this.splitNames(node.names)))
-				await Promise.all(names.map(async (name) => {
-					try {
-						const res = await fetchSpeciesList({ keyword: name, pageSize: 10 })
-						const hit = res.data.find((item) => item.name === name || (item.aliases || []).indexOf(name) >= 0)
-						if (hit) this.chainIds = Object.assign({}, this.chainIds, { [name]: hit.id })
-					} catch (e) {
-						// 查不到就保持普通文字，不影响群系页
-					}
-				}))
 			},
 			async selectIucn(code) {
 				this.iucn = this.iucn === code ? '' : code
