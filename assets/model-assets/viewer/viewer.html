@@ -82,15 +82,6 @@
     }
     .eyebrow { margin: 0 0 5px; color: #93e8f8; font-size: 11px; letter-spacing: .16em; text-transform: uppercase; }
     h1 { margin: 0; font-size: 21px; line-height: 1.2; font-weight: 700; text-shadow: 0 2px 12px #02111c; }
-    .version {
-      padding: 7px 10px;
-      border: 1px solid rgba(181,241,251,.3);
-      border-radius: 999px;
-      color: #b8f4fb;
-      background: rgba(3,25,38,.48);
-      font-size: 11px;
-      white-space: nowrap;
-    }
     .fallback {
       position: absolute;
       z-index: 1;
@@ -133,7 +124,6 @@
     .progress.indeterminate > i { width: 34%; animation: slide 1.1s ease-in-out infinite; }
     @keyframes slide { 0% { transform: translateX(-100%); } 100% { transform: translateX(320%); } }
     .hint { margin: 7px 0 0; color: #9cc2cf; font-size: 11px; line-height: 1.4; }
-    .meta { margin: 6px 0 0; color: #7fd4e4; font-size: 11px; line-height: 1.4; word-break: break-all; }
     .actions { position: absolute; z-index: 3; left: 16px; right: 16px; bottom: 16px; display: flex; gap: 10px; }
     button {
       flex: 1;
@@ -148,7 +138,6 @@
       touch-action: manipulation;
     }
     button.primary { border-color: transparent; color: #03202c; background: linear-gradient(135deg,#79eff2,#93ffc9); font-weight: 700; }
-    button:disabled { opacity: .45; cursor: default; }
     /* 横屏/矮视口：把底部面板压扁，别把居中显示的模型整块盖住 */
     @media (max-height: 560px) {
       .topbar { padding: 12px 16px 0; }
@@ -156,7 +145,6 @@
       .eyebrow { margin-bottom: 2px; }
       .status-card { bottom: 64px; padding: 8px 12px; }
       .hint { display: none; }
-      .meta { margin-top: 4px; }
       button { min-height: 38px; }
       .actions { bottom: 12px; }
       .fallback { inset: 52px 0 126px; }
@@ -172,24 +160,22 @@
         <p class="eyebrow">OceanLens · Species Viewer</p>
         <h1 id="title">三维物种模型</h1>
       </div>
-      <span class="version" id="version" hidden></span>
     </header>
     <div class="fallback" id="fallback" hidden>
       <img id="preview" alt="三维模型预览图">
       <p class="fallback-text" id="fallbackText"></p>
     </div>
-    <section class="status-card">
+    <section class="status-card" id="statusCard">
       <div class="status">
         <span class="status-text" id="status">准备加载模型…</span>
         <span id="percent" hidden>0%</span>
       </div>
       <div class="progress" id="progressBar"><i id="progress"></i></div>
-      <p class="hint" id="hint">单指旋转，双指缩放；加载超过 5 秒会按失败处理。</p>
-      <p class="meta" id="meta" hidden></p>
+      <p class="hint" id="hint">单指旋转，双指缩放。</p>
     </section>
     <nav class="actions">
-      <button id="retry" type="button">重试</button>
-      <button id="reset" class="primary" type="button">一键复位</button>
+      <button id="retry" type="button" hidden>重试</button>
+      <button id="reset" class="primary" type="button" hidden>一键复位</button>
     </nav>
     <span class="sr-only" id="announce"></span>
   </main>
@@ -206,14 +192,11 @@
     const query = new URLSearchParams(location.search)
     const modelUrl = query.get('model') || '/model-assets/species/3/v1/model.glb'
     const previewUrl = query.get('preview') || '/model-assets/species/3/v1/preview.png'
-    // meta 与 metadata 两种写法都认，方便老的调用方
-    const metadataUrl = query.get('meta') || query.get('metadata') || '/model-assets/species/3/v1/metadata.json'
     const nameParam = query.get('name') || ''
 
     const el = {
       canvas: document.querySelector('#canvas'),
       title: document.querySelector('#title'),
-      version: document.querySelector('#version'),
       fallback: document.querySelector('#fallback'),
       preview: document.querySelector('#preview'),
       fallbackText: document.querySelector('#fallbackText'),
@@ -222,7 +205,7 @@
       progressBar: document.querySelector('#progressBar'),
       progress: document.querySelector('#progress'),
       hint: document.querySelector('#hint'),
-      meta: document.querySelector('#meta'),
+      statusCard: document.querySelector('#statusCard'),
       retry: document.querySelector('#retry'),
       reset: document.querySelector('#reset'),
       announce: document.querySelector('#announce')
@@ -269,8 +252,9 @@
       el.fallback.hidden = false
       el.canvas.style.visibility = 'hidden'
       el.fallbackText.textContent = message
-      el.retry.disabled = false
-      el.retry.textContent = '重试'
+      el.statusCard.hidden = false
+      el.reset.hidden = true
+      el.retry.hidden = false
       setStatus('暂时无法显示三维模型', null)
       el.hint.textContent = '已回退到模型预览图，可点「重试」重新加载。'
     }
@@ -278,6 +262,9 @@
     function showStage() {
       el.fallback.hidden = true
       el.canvas.style.visibility = 'visible'
+      el.statusCard.hidden = false
+      el.reset.hidden = true
+      el.retry.hidden = true
       needsRender = true
     }
 
@@ -422,46 +409,6 @@
       if (modelRoot) startLoop()
     })
 
-    /* ---------------------- 元信息（只显示真实的登记值） ---------------------- */
-
-    function formatFileSize(bytes) {
-      const value = Number(bytes)
-      if (!Number.isFinite(value) || value <= 0) return ''
-      if (value < 1024) return value + ' B'
-      if (value < 1024 * 1024) return Math.round(value / 1024) + ' KB'
-      return (value / 1024 / 1024).toFixed(1) + ' MB'
-    }
-
-    async function loadMetadata() {
-      try {
-        const response = await fetch(metadataUrl, { cache: 'no-cache' })
-        if (!response.ok) return
-        const meta = await response.json()
-        if (!meta || typeof meta !== 'object') return
-        const version = String(meta.modelVersion || '')
-        if (version) {
-          el.version.hidden = false
-          el.version.textContent = version
-        }
-        if (!nameParam && meta.speciesName) el.title.textContent = String(meta.speciesName)
-        // 只展示 metadata.json 里真实登记的字段，取不到就不显示
-        const parts = []
-        if (version) parts.push(version)
-        if (meta.status) parts.push(String(meta.status))
-        const sha = String(meta.sha256 || '')
-        if (sha) parts.push('sha256 ' + sha.slice(0, 8).toLowerCase())
-        const size = formatFileSize(meta.fileSize)
-        if (size) parts.push(size)
-        if (parts.length) {
-          el.meta.textContent = parts.join(' · ')
-          el.meta.hidden = false
-        }
-      } catch (error) {
-        // 登记信息拿不到不影响看模型，静默跳过
-        console.warn('[viewer] metadata unavailable', error)
-      }
-    }
-
     /* ---------------------- 模型加载 ---------------------- */
 
     function loadModel() {
@@ -470,8 +417,6 @@
       disposeModel()
       showStage()
       startLoop()
-      el.retry.disabled = true
-      el.retry.textContent = '加载中…'
       el.hint.textContent = '正在读取模型文件，请稍候。'
       setStatus('正在加载三维模型…', 0)
 
@@ -491,10 +436,10 @@
         modelRoot = gltf.scene
         pivot.add(modelRoot)
         frameModel(modelRoot)
-        el.retry.disabled = false
-        el.retry.textContent = '重试'
-        el.hint.textContent = '单指旋转，双指缩放；点「一键复位」回到初始机位。'
         setStatus('模型加载完成', 100)
+        // 加载完收起状态卡，画面只留模型和复位按钮
+        el.statusCard.hidden = true
+        el.reset.hidden = false
         startLoop()
       }, (event) => {
         // 服务端给了 Content-Length 才有 total，没给就走不确定进度条
@@ -513,11 +458,9 @@
       initScene()
       el.retry.addEventListener('click', loadModel)
       el.reset.addEventListener('click', resetView)
-      loadMetadata()
       loadModel()
     } catch (error) {
       console.error('[viewer] init failed', error)
-      el.retry.disabled = false
       showFallback('当前设备不支持三维渲染，可查看预览图。')
       el.retry.addEventListener('click', () => location.reload())
     }
