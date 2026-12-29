@@ -44,11 +44,23 @@ function todayYyyymmddChina() {
 	return `${y}${m}${d}`
 }
 
-function parseWindScaleMax(windScale) {
-	const text = String(windScale ?? '')
-	const matches = text.match(/\d+(?:\.\d+)?/g)
-	if (!matches || !matches.length) return null
-	return Math.max(...matches.map((n) => Number(n) || 0))
+// 蒲福风级必须来自可信数字/标准区间/上限写法；缺失、未知文本或带垃圾字符一律返回 null。
+function parseWindScaleMax(rawWindScale) {
+	if (typeof rawWindScale === 'number') {
+		return Number.isFinite(rawWindScale) && rawWindScale >= 0 && rawWindScale <= 17 ? rawWindScale : null
+	}
+	if (typeof rawWindScale !== 'string') return null
+	let text = rawWindScale.trim()
+	if (!text) return null
+	if (/^(?:无风|静风|calm)$/i.test(text)) return 0
+	text = text.replace(/^(?:≤|<=)\s*/, '').replace(/\s*级风?$/, '').trim()
+	const match = text.match(/^(\d+(?:\.\d+)?)\s*(?:(?:-|—|–|~|～|至|到)\s*(\d+(?:\.\d+)?))?$/)
+	if (!match) return null
+	const numbers = [Number(match[1])]
+	if (match[2] !== undefined) numbers.push(Number(match[2]))
+	if (numbers.some((value) => !Number.isFinite(value) || value < 0 || value > 17)) return null
+	if (numbers.length === 2 && numbers[1] < numbers[0]) return null
+	return Math.max.apply(null, numbers)
 }
 
 function weatherFacts(now) {
@@ -485,7 +497,7 @@ function coastalAssessment({ weatherNow, warnings, tide, todaySun, source, warni
 	const nextHighTide = tideEvent(nextHigh)
 	const risk = assessBeachRisk(weatherNow, activeWarnings, { level: source?.level, inLowTideWindow, isNight, warningsKnown, nextLowTide })
 	const score = { danger: 20, caution: 52, unknown: null, good: 78, optimal: 92 }
-	const badge = { danger: '安全警示', caution: '谨慎观测', unknown: '资料暂缺', good: '窗口外', optimal: '干潮参考' }
+	const badge = { danger: '安全警示', caution: '谨慎观测', unknown: '资料暂缺', good: '暂勿下滩', optimal: '干潮参考' }
 	const suitability = {
 		level: risk.level,
 		score: score[risk.level],
