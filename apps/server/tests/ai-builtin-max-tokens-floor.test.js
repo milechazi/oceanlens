@@ -70,7 +70,7 @@ test('BYOK 自定义通道：仍按客户端传入的 maxTokens，不被保底�
 		messages: [{ role: 'user', content: '珊瑚礁有什么特点' }],
 		model: 'demo-model',
 		options: { maxTokens: 800 },
-		customProvider: { baseUrl: 'https://api.example.com/v1', apiKey: 'user-own-key', protocol: 'openai' }
+		customProvider: { baseUrl: 'https://api.example.com/v1', apiKey: randomUUID(), protocol: 'openai' }
 	})
 	assert.equal(calls.length, 1)
 	assert.equal(calls[0].body.max_tokens, 800)
