@@ -66,8 +66,8 @@ function readOptions(input) {
 	}
 	if (input.maxTokens !== undefined && input.maxTokens !== null && input.maxTokens !== '') {
 		const maxTokens = Number(input.maxTokens)
-		if (!Number.isInteger(maxTokens) || maxTokens < 1 || maxTokens > 4096) {
-			throw new HttpError(CODES.PARAM, 'maxTokens 需为 1–4096 的整数', 400)
+		if (!Number.isInteger(maxTokens) || maxTokens < 1 || maxTokens > llm.MAX_TOKENS_LIMIT) {
+			throw new HttpError(CODES.PARAM, 'maxTokens 需为 1–' + llm.MAX_TOKENS_LIMIT + ' 的整数', 400)
 		}
 		out.maxTokens = maxTokens
 	}

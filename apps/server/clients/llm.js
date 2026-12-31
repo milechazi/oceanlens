@@ -143,6 +143,9 @@ function isFallbackConfigured() {
  */
 const BUILTIN_MIN_MAX_TOKENS = 4096
 
+/** 单次输出额度上限：HTTP 与 WebSocket 路由统一引用，对应客户端最高档 24000。 */
+const MAX_TOKENS_LIMIT = 24000
+
 function builtinMaxTokens(clientValue) {
 	return Math.max(Number(clientValue) || 0, config.LLM_MAX_TOKENS, BUILTIN_MIN_MAX_TOKENS)
 }
@@ -1088,5 +1091,6 @@ module.exports = {
 	validateCustomBaseUrl,
 	listProviderModels,
 	testProvider,
-	getRuntimeStatus
+	getRuntimeStatus,
+	MAX_TOKENS_LIMIT
 }
