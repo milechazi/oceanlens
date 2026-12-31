@@ -74,6 +74,12 @@ export const HOSTED_WHITELIST = ['glm-5.3', 'glm-5.3-flash', 'kimi-k3', 'deepsee
 export const DEFAULT_SYSTEM_PROMPT =
 	'你是「观海识物」的海洋与滨海生态知识助手，精通从海岸潮间带、滨海湿地飞鸟、珊瑚礁群落到远洋深海的各类生物科普，用准确、生动、友好的中文回答问题。'
 
+/** 单次最大回复可选档位（3.1.2 起整体 ×10）；默认取第二档，HTTP 与 WebSocket 共用 */
+export const MAX_TOKENS_TIERS = [4000, 8000, 16000, 24000]
+export const DEFAULT_MAX_TOKENS = 8000
+/** 旧版档位迁移表：本机已保存的旧档位（400/800/1600/2400）升级后自动 ×10 */
+const LEGACY_MAX_TOKENS_TIERS = { 400: 4000, 800: 8000, 1600: 16000, 2400: 24000 }
+
 export const DEFAULT_CONFIG = {
 	engine: 'llm',
 	providerMode: 'hosted',
@@ -88,7 +94,7 @@ export const DEFAULT_CONFIG = {
 	enableRag: true,
 	enableTools: true,
 	temperature: 0.7,
-	maxTokens: 800,
+	maxTokens: DEFAULT_MAX_TOKENS,
 	systemPrompt: DEFAULT_SYSTEM_PROMPT,
 	echo: { style: 'plain', delay: 600 }
 }
@@ -113,6 +119,14 @@ export const QUICK_POOL = [
 	'赶海时哪些螺和蟹不能随便抓？',
 	'福建沿海常见的大黄鱼为什么越来越少？'
 ]
+
+/** 单次最大回复归一化：合法档位原样保留；旧版档位 ×10 迁移；其余非法值回落默认档 */
+export function normalizeMaxTokens(value) {
+	const num = Number(value)
+	if (MAX_TOKENS_TIERS.includes(num)) return num
+	if (Object.prototype.hasOwnProperty.call(LEGACY_MAX_TOKENS_TIERS, num)) return LEGACY_MAX_TOKENS_TIERS[num]
+	return DEFAULT_MAX_TOKENS
+}
 
 export function normalizeConfig(saved) {
 	const base = JSON.parse(JSON.stringify(DEFAULT_CONFIG))
@@ -146,7 +160,7 @@ export function normalizeConfig(saved) {
 	if (typeof saved.enableRag === 'boolean') base.enableRag = saved.enableRag
 	if (typeof saved.enableTools === 'boolean') base.enableTools = saved.enableTools
 	if (typeof saved.temperature === 'number') base.temperature = Math.max(0, Math.min(1.5, saved.temperature))
-	if (typeof saved.maxTokens === 'number') base.maxTokens = saved.maxTokens
+	if (saved.maxTokens !== undefined && saved.maxTokens !== null) base.maxTokens = normalizeMaxTokens(saved.maxTokens)
 	if (saved.systemPrompt !== undefined) base.systemPrompt = String(saved.systemPrompt)
 
 	if (saved.echo && typeof saved.echo === 'object') {
