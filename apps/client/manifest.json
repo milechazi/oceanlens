@@ -2,8 +2,8 @@
     "name" : "观海识物",
     "appid" : "__UNI__3EED047",
     "description" : "观海识物 —— 从海岸潮间带、滨海飞鸟到蔚蓝深海的 AI 生物识别与科普图鉴",
-    "versionName" : "3.1.0",
-    "versionCode" : "310",
+    "versionName" : "3.1.2",
+    "versionCode" : "312",
     "networkTimeout" : {
         "request" : 60000,
         "connectSocket" : 20000,

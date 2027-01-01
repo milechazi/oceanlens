@@ -138,10 +138,13 @@ function isFallbackConfigured() {
 
 /**
  * 内置通道单次输出额度下限：思考型模型（如 deepseek-v4.1-flash）的推理内容与正文
- * 共用同一份额度，客户端默认档位（400/800）会把额度全耗在思考上，导致正文为空。
+ * 共用同一份额度，客户端旧版默认档位（400/800）会把额度全耗在思考上，导致正文为空。
  * 仅内置主备通道保底；用户自带 Key（customProvider）仍按传入值，不受影响。
  */
 const BUILTIN_MIN_MAX_TOKENS = 4096
+
+/** 单次输出额度上限：HTTP 与 WebSocket 路由统一引用，对应客户端最高档 24000。 */
+const MAX_TOKENS_LIMIT = 24000
 
 function builtinMaxTokens(clientValue) {
 	return Math.max(Number(clientValue) || 0, config.LLM_MAX_TOKENS, BUILTIN_MIN_MAX_TOKENS)
@@ -1088,5 +1091,6 @@ module.exports = {
 	validateCustomBaseUrl,
 	listProviderModels,
 	testProvider,
-	getRuntimeStatus
+	getRuntimeStatus,
+	MAX_TOKENS_LIMIT
 }
