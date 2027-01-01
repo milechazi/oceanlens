@@ -399,7 +399,7 @@
 									<text class="field-value">{{ config.maxTokens }} 字/词</text>
 								</view>
 								<view class="style-row token-row">
-									<view class="style-chip" v-for="tk in [400, 800, 1600, 2400]" :key="tk"
+									<view class="style-chip" v-for="tk in maxTokensTiers" :key="tk"
 										:class="{ 'is-active': config.maxTokens === tk }"
 										@click="config.maxTokens = tk">
 										{{ tk }}
@@ -468,6 +468,7 @@
 		DEFAULT_SYSTEM_PROMPT,
 		HOSTED_WHITELIST,
 		QUICK_POOL,
+		MAX_TOKENS_TIERS,
 		normalizeConfig,
 		parseMarkdown,
 		parseInline,
@@ -533,6 +534,7 @@
 				kbBottomPad: 0,
 				initialWinHeight: 0,
 				styles: STYLES,
+				maxTokensTiers: MAX_TOKENS_TIERS,
 				wsStatus: 'closed',
 				wasLoggedIn: false,
 				pendingAsk: '',

@@ -9,6 +9,9 @@ import { SERVER_ORIGIN } from '@/config/env.js'
 /** 语音播报的文本上限：URL 传参不能太长，超出的部分在朗读端自行裁剪 */
 const TTS_TEXT_LIMIT = 280
 
+/** 前端直连自定义供应商时的默认单次输出额度，与聊天页默认档位（8000）保持一致 */
+const DIRECT_DEFAULT_MAX_TOKENS = 8000
+
 /** 去掉换行与连续空白，避免 URL 里出现大段编码字符 */
 function cleanTtsText(text) {
 	return String(text || '')
@@ -76,7 +79,7 @@ async function directCustomChat(messages, options = {}) {
 		data = {
 			model: model,
 			messages: messages,
-			max_tokens: opt.maxTokens || 800,
+			max_tokens: opt.maxTokens || DIRECT_DEFAULT_MAX_TOKENS,
 			temperature: opt.temperature !== undefined ? opt.temperature : 0.7
 		}
 		if (opt.systemPrompt) {
@@ -92,7 +95,7 @@ async function directCustomChat(messages, options = {}) {
 			model: model,
 			messages: formatted,
 			temperature: opt.temperature !== undefined ? opt.temperature : 0.7,
-			max_tokens: opt.maxTokens || 800
+			max_tokens: opt.maxTokens || DIRECT_DEFAULT_MAX_TOKENS
 		}
 	}
 

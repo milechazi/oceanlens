@@ -209,20 +209,20 @@ test('C9 manifest 字段损坏或参数非法时退出非 0，且不写坏任何
 	assert.equal(readFloor(badArgs), 300)
 })
 
-test('C10 仓库基线：manifest 为 3.1.0 / 310，version-state 为 committedFloor 300，check 直接通过', (t) => {
+test('C10 仓库基线：manifest 为 3.1.2 / 312，version-state 为 committedFloor 312，check 直接通过', (t) => {
 	const gitDir = makeGitDir(t)
 	const dir = makeClientDir(t, null, null)
 	copyFileSync(join(repoClientDir, 'manifest.json'), join(dir, 'manifest.json'))
 	copyFileSync(join(repoClientDir, 'version-state.json'), join(dir, 'version-state.json'))
 
 	const manifestText = readFileSync(join(repoClientDir, 'manifest.json'), 'utf8')
-	assert.match(manifestText, /^[\t ]*"versionName"[\t ]*:[\t ]*"3\.1\.0"/m, 'manifest.json 版本名基线应为 3.1.0')
-	assert.match(manifestText, /^[\t ]*"versionCode"[\t ]*:[\t ]*"310"/m, 'manifest.json 版本码基线应为 310')
-	assert.equal(readCode(dir), '310')
+	assert.match(manifestText, /^[\t ]*"versionName"[\t ]*:[\t ]*"3\.1\.2"/m, 'manifest.json 版本名基线应为 3.1.2')
+	assert.match(manifestText, /^[\t ]*"versionCode"[\t ]*:[\t ]*"312"/m, 'manifest.json 版本码基线应为 312')
+	assert.equal(readCode(dir), '312')
 
 	const state = JSON.parse(readFileSync(join(repoClientDir, 'version-state.json'), 'utf8'))
 	assert.ok(Number.isInteger(state.committedFloor), 'version-state.json 需记录 committedFloor')
-	assert.ok(state.committedFloor >= 300 && state.committedFloor <= 310, '兜底下限应在 300~310 之间，保证首次 prepare 得 310')
+	assert.ok(state.committedFloor >= 300 && state.committedFloor <= 312, '兜底下限应在 300~312 之间，保证独立 clone 首次 prepare 得 313')
 
 	// 用临时 git 目录（无共享记录）+ 仓库文件副本验证 check 通过，不触碰真实仓库
 	const result = run(['check', '--root', dir], sharedEnv(gitDir))
